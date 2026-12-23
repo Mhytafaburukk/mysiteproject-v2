@@ -1,5 +1,8 @@
 {
   "routes": [
+    { "src": "/app/?", "dest": "/public/app/index.html" },
+    { "src": "/app/(_expo/.*|assets/.*|[^/]+\\.[a-z0-9]+)", "dest": "/public/app/$1" },
+    { "src": "/app/.*", "dest": "/public/app/index.html" },
     { "src": "/(.*)", "dest": "/public/$1" }
   ]
 }

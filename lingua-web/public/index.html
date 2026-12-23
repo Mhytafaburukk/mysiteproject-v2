@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="%LANG_ISO_CODE%">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#050811" />
+    <title>%WEB_TITLE%</title>
+    <style>
+      html, body { height: 100%; margin: 0; background: #050811; overflow: hidden; }
+      /* The transform makes the centred column the containing block for fixed overlays (modals). */
+      body { position: relative; width: 100%; max-width: 520px; margin: 0 auto; transform: translateZ(0); }
+      svg text { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; }
+      * { scrollbar-width: thin; scrollbar-color: rgba(148, 163, 184, .35) transparent; }
+      #root { display: flex; height: 100%; flex: 1; }
+      @media (min-width: 560px) { html { background: #0b1020; } body { box-shadow: 0 0 0 1px rgba(148, 163, 184, .16); } }
+      .lingua-dialog { width: min(360px, calc(100vw - 48px)); box-sizing: border-box; padding: 20px; border: 1px solid #334155; border-radius: 16px; background: #0f172a; color: #e2e8f0; font: 15px/1.5 system-ui, sans-serif; }
+      .lingua-dialog::backdrop { background: rgba(2, 6, 23, .7); }
+      .lingua-dialog h2 { margin: 0 0 8px; font-size: 17px; }
+      .lingua-dialog p { margin: 0 0 18px; white-space: pre-line; }
+      .lingua-dialog div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+      .lingua-dialog button { min-height: 40px; padding: 0 16px; border: 0; border-radius: 10px; background: #0284c7; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+      .lingua-dialog button[data-kind='cancel'] { background: #334155; }
+      .lingua-dialog button[data-kind='destructive'] { background: #be123c; }
+    </style>
+  </head>
+  <body>
+    <noscript>Lingua için JavaScript gereklidir.</noscript>
+    <div id="root"></div>
+  </body>
+</html>

@@ -1,0 +1,11 @@
+{
+  "expo": {
+    "name": "Lingua",
+    "slug": "lingua-web",
+    "version": "1.0.0",
+    "platforms": ["web"],
+    "icon": "./assets/icon.png",
+    "web": { "bundler": "metro", "output": "single", "favicon": "./assets/icon.png" },
+    "experiments": { "baseUrl": "/app" }
+  }
+}
