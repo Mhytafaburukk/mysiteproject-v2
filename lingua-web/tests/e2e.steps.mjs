@@ -52,7 +52,8 @@ export default async function run(t) {
   ok((await js('location.hash')) === '#/Progress', 'refresh keeps the screen and the session');
   await sleep(1200);
   await shot('05-progress');
-  await click('Daha Sonra');
+  // Shown once and marked as seen when it opens, so the reload above may already have used it up.
+  if (await js(has('Daha Sonra'))) await click('Daha Sonra');
   await sleep(500);
   await click('Sohbetler');
   await until(`location.hash === '#/Sohbetler'`, 'chat list route');
@@ -155,9 +156,12 @@ export default async function run(t) {
   step('Pro on the web');
   await size(420, 860);
   await open('#/Pro');
-  await clickAt(`[...document.querySelectorAll('div')].filter((e) => e.textContent.trim().startsWith('Yıllık Pro Satın Al') && e.children.length === 0).at(-1)`, 'buy');
-  await until(has('Android uygulamasından'), 'purchase explanation');
-  ok(true, 'purchase explains that Pro is bought in the Android app');
+  await until(has('Pro web’de yakında'), 'coming soon notice');
+  ok(!(await js(`/Satın Al|Google Play|Android|₺/i.test(document.body.innerText)`)), 'Pro page offers no purchase, price or Android link');
+  await shot('pro');
+  await open('#/Profile');
+  await until(has('Pro web’de yakında'), 'coming soon label in profile');
+  ok(!(await js(has('Pro’ya Geç'))), 'profile no longer invites to buy Pro');
 
   step('Hidden tab');
   await open(`#/DirectMessage?partner=${encodeURIComponent(PEER)}`);

@@ -1,9 +1,7 @@
-// src/screens/ProScreen.js - Luxury Animated Lingua Pro Showcase & Plan Activation
+// src/screens/ProScreen.js - Lingua Pro showcase. [web] Information only: nothing is sold here.
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Animated,
-  Linking,
   Modal,
   Platform,
   ScrollView,
@@ -25,9 +23,6 @@ import ProAuraBackground from '../components/ProAuraBackground';
 import ProBadge from '../components/ProBadge';
 import LanguageToggle from '../components/LanguageToggle';
 import LinguaMascot from '../components/LinguaMascot';
-import MascotTipBanner from '../components/MascotTipBanner';
-import ModernAlertModal from '../components/ModernAlertModal';
-import BillingService, { DEFAULT_PLAN_PRICES, PRO_PACKAGE_NAME } from '../services/billingService';
 import TelemetryService from '../services/telemetryService';
 import { startNativeClock, pingPongEase } from '../utils/smoothClock';
 
@@ -39,8 +34,6 @@ export default function ProScreen() {
     streak,
     favorites,
     masteredWords,
-    activatePro,
-    cancelPro,
     toggleWeeklyReport,
   } = useAuth();
   const { theme: rawTheme, getPageTheme, applyThemeToAll } = useTheme();
@@ -60,40 +53,9 @@ export default function ProScreen() {
     20
   ) + 10;
 
-  const [selectedPlan, setSelectedPlan] = useState('yearly'); // 'yearly' | 'monthly'
-  const [busy, setBusy] = useState(false);
-  const [restoring, setRestoring] = useState(false);
-  const [offers, setOffers] = useState({
-    monthly: { ...DEFAULT_PLAN_PRICES.monthly, liveFromPlay: false },
-    yearly: { ...DEFAULT_PLAN_PRICES.yearly, liveFromPlay: false },
-  });
-  const [alertState, setAlertState] = useState({
-    visible: false,
-    title: '',
-    message: '',
-    icon: 'sparkles',
-    iconColor: '#a855f7',
-  });
   const [weeklyPreviewVisible, setWeeklyPreviewVisible] = useState(
     Boolean(screenParams?.openWeeklyPreview)
   );
-
-  useEffect(() => {
-    let active = true;
-    BillingService.getCachedSubscriptionOffers()
-      .then((cached) => {
-        if (active && cached) setOffers(cached);
-      })
-      .catch(() => { });
-    BillingService.fetchSubscriptionOffers()
-      .then((res) => {
-        if (active && res) setOffers(res);
-      })
-      .catch(() => { });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   useEffect(() => {
     if (screenParams?.openWeeklyPreview) {
@@ -116,116 +78,6 @@ export default function ProScreen() {
     outputRange: ['0deg', '360deg'],
   });
   const pulseAnim = pingPongEase(proClock, { min: 1, max: 1.055, freq: 2 });
-
-  const handleActivate = async () => {
-    if (busy || restoring) return;
-    setBusy(true);
-    TelemetryService.trackEvent(TelemetryService.EVENTS.PURCHASE_START, {
-      plan: selectedPlan,
-    }).catch(() => {});
-    try {
-      const res = await BillingService.purchasePlan(selectedPlan, user?.username || '');
-      if (res?.ok && res?.subscription) {
-        await activatePro(res.plan || selectedPlan, res.subscription);
-        TelemetryService.trackEvent(TelemetryService.EVENTS.PURCHASE_SUCCESS, {
-          plan: res.plan || selectedPlan,
-        }).catch(() => {});
-        await applyThemeToAll('aurora');
-        setAlertState({
-          visible: true,
-          title: isTr ? 'Lingua Pro Aktif!' : 'Welcome to Lingua Pro!',
-          message: isTr
-            ? 'Google Play ödemeniz onaylandı. Tüm Pro ayrıcalıkları ve animasyonlu temalar hesabınız için açıldı!'
-            : 'Your Google Play subscription is confirmed. All Pro features and luxury themes are now unlocked!',
-          icon: 'sparkles',
-          iconColor: '#34d399',
-        });
-      } else if (!res?.canceled) {
-        setAlertState({
-          visible: true,
-          title: res?.pending
-            ? (isTr ? 'Ödeme Onay Bekliyor' : 'Payment Pending')
-            : (isTr ? 'Ödeme Başlatılamadı' : 'Payment Unavailable'),
-          message:
-            res?.error ||
-            (isTr
-              ? 'Google Play ödeme penceresi açılamadı. Uygulama Play Store üzerinden yayınlandığında gerçek abonelik anında açılır.'
-              : 'Could not launch Google Play checkout. Please verify your Google Play account.'),
-          icon: res?.pending ? 'time-outline' : 'card-outline',
-          iconColor: '#f59e0b',
-        });
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleRestorePurchases = async () => {
-    if (busy || restoring) return;
-    setRestoring(true);
-    try {
-      const res = await BillingService.restoreSubscriptions(user?.username || '');
-      if (res?.ok && res?.restored && res?.subscription) {
-        await activatePro(res.plan || 'yearly', res.subscription);
-        setAlertState({
-          visible: true,
-          title: isTr ? 'Abonelik Geri Yüklendi' : 'Subscription Restored',
-          message: isTr
-            ? 'Google Play hesabınızdaki aktif Lingua Pro aboneliği başarıyla geri yüklendi.'
-            : 'Your active Lingua Pro subscription from Google Play has been restored.',
-          icon: 'checkmark-circle-outline',
-          iconColor: '#34d399',
-        });
-      } else {
-        setAlertState({
-          visible: true,
-          title: isTr ? 'Aktif Abonelik Bulunamadı' : 'No Active Subscription Found',
-          message:
-            res?.error ||
-            (isTr
-              ? 'Bu Google Play hesabında aktif bir Lingua Pro aboneliği bulunamadı.'
-              : 'No active Lingua Pro subscription was found for this Google Play account.'),
-          icon: 'information-circle-outline',
-          iconColor: '#38bdf8',
-        });
-      }
-    } finally {
-      setRestoring(false);
-    }
-  };
-
-  const handleManageSubscription = () => {
-    Linking.openURL(
-      `https://play.google.com/store/account/subscriptions?package=${PRO_PACKAGE_NAME}`
-    ).catch(() => { });
-  };
-
-  const handleApplyAnimatedTheme = async () => {
-    await applyThemeToAll('aurora');
-    setAlertState({
-      visible: true,
-      title: 'Aurora Prism Applied',
-      message: 'Luxury animated Pro theme has been applied across all screens.',
-      icon: 'color-wand-outline',
-      iconColor: '#38bdf8',
-    });
-  };
-
-  const handleCancelTest = async () => {
-    setBusy(true);
-    try {
-      await cancelPro();
-      setAlertState({
-        visible: true,
-        title: 'Switched to Free Tier',
-        message: 'Your account is now on the Free plan for testing.',
-        icon: 'information-circle-outline',
-        iconColor: '#f59e0b',
-      });
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const featureRows = [
     {
@@ -448,116 +300,13 @@ export default function ProScreen() {
                   </Text>
                 )}
               </View>
-              <TouchableOpacity
-                onPress={handleManageSubscription}
-                style={{
-                  paddingHorizontal: 10,
-                  paddingVertical: 6,
-                  borderRadius: 10,
-                  backgroundColor: theme?.isLight ? theme.surfaceTint2 : 'rgba(255,255,255,0.08)',
-                  borderWidth: 1,
-                  borderColor: theme?.isLight ? theme.borderTint : 'rgba(255,255,255,0.16)',
-                }}
-              >
-                <Text style={{ fontSize: 11, fontWeight: '800', color: theme?.isLight ? theme.accentStrong : '#e2e8f0' }}>
-                  {isTr ? 'Yönet' : 'Manage'}
-                </Text>
-              </TouchableOpacity>
             </View>
           </LinearGradient>
         ) : (
-          /* Free -> Real Google Play Subscription Checkout Cards (No Free Trial) */
-          <View style={styles.plansWrap}>
-            <View style={styles.plansRow}>
-              <TouchableOpacity
-                style={[
-                  styles.planCard,
-                  theme?.isLight && { backgroundColor: theme.surfaceTint1, borderColor: theme.borderTint },
-                  selectedPlan === 'yearly' && (theme?.isLight ? { backgroundColor: theme.surfaceTint2, borderColor: theme.accent } : styles.planCardSelected),
-                ]}
-                onPress={() => setSelectedPlan('yearly')}
-                activeOpacity={0.85}
-              >
-                <LinearGradient
-                  colors={['#f59e0b', '#ec4899']}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 1, y: 0 }}
-                  style={styles.saveBadge}
-                >
-                  <Text style={styles.saveBadgeText}>{t('proSaveBadge')}</Text>
-                </LinearGradient>
-                <Text style={[styles.planName, theme?.isLight && { color: theme.textPrimary }]}>{t('proPlanYearly')}</Text>
-                <Text style={[styles.planPrice, theme?.isLight && { color: theme.accentStrong }]}>
-                  {offers.yearly.formattedPrice} {isTr ? offers.yearly.periodTr : offers.yearly.periodEn}
-                </Text>
-                <Text style={{ fontSize: 11, fontWeight: '700', color: theme?.isLight ? theme.textSecondary : '#94a3b8', marginTop: 3 }}>
-                  {isTr
-                    ? `${offers.yearly.monthlyEquivalentTr || 'Aylık ₺90'} • KDV dahil`
-                    : `${offers.yearly.monthlyEquivalentEn || '₺90 / mo'} • VAT incl.`}
-                </Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={[
-                  styles.planCard,
-                  theme?.isLight && { backgroundColor: theme.surfaceTint1, borderColor: theme.borderTint },
-                  selectedPlan === 'monthly' && (theme?.isLight ? { backgroundColor: theme.surfaceTint2, borderColor: theme.accent } : styles.planCardSelected),
-                ]}
-                onPress={() => setSelectedPlan('monthly')}
-                activeOpacity={0.85}
-              >
-                <Text style={[styles.planName, { marginTop: 10 }, theme?.isLight && { color: theme.textPrimary }]}>
-                  {t('proPlanMonthly')}
-                </Text>
-                <Text style={[styles.planPrice, theme?.isLight && { color: theme.accentStrong }]}>
-                  {offers.monthly.formattedPrice} {isTr ? offers.monthly.periodTr : offers.monthly.periodEn}
-                </Text>
-                <Text style={{ fontSize: 11, fontWeight: '600', color: theme?.isLight ? theme.textSecondary : '#94a3b8', marginTop: 3 }}>
-                  {isTr ? 'KDV dahil • İstediğin zaman iptal et' : 'VAT incl. • Cancel anytime'}
-                </Text>
-              </TouchableOpacity>
-            </View>
-
-            <TouchableOpacity
-              style={[styles.ctaWrap, (busy || restoring) && { opacity: 0.7 }]}
-              onPress={handleActivate}
-              disabled={busy || restoring}
-              activeOpacity={0.88}
-            >
-              <LinearGradient
-                colors={theme?.isLight ? [theme.accent, theme.accent] : ['#ffffff', '#e0f2fe']}
-                style={styles.ctaButton3D}
-              >
-                {busy ? (
-                  <ActivityIndicator size="small" color={theme?.isLight ? theme.onAccent : '#4f46e5'} />
-                ) : (
-                  <Ionicons name="shield-checkmark" size={18} color={theme?.isLight ? theme.onAccent : '#4f46e5'} />
-                )}
-                <Text style={[styles.ctaText, theme?.isLight && { color: theme.onAccent }]}>
-                  {busy
-                    ? (isTr ? 'Google Play Açılıyor...' : 'Opening Google Play...')
-                    : selectedPlan === 'yearly'
-                      ? (isTr ? `Yıllık Pro Satın Al • ${offers.yearly.formattedPrice}` : `Subscribe Yearly • ${offers.yearly.formattedPrice}`)
-                      : (isTr ? `Aylık Pro Satın Al • ${offers.monthly.formattedPrice}` : `Subscribe Monthly • ${offers.monthly.formattedPrice}`)}
-                </Text>
-              </LinearGradient>
-            </TouchableOpacity>
-
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 10, paddingHorizontal: 4 }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                <Ionicons name="logo-google-playstore" size={14} color={theme?.isLight ? theme.textSecondary : '#94a3b8'} />
-                <Text style={{ fontSize: 11.5, fontWeight: '600', color: theme?.isLight ? theme.textSecondary : '#94a3b8' }}>
-                  {isTr ? 'Google Play Güvenli Ödeme' : 'Google Play Secure Checkout'}
-                </Text>
-              </View>
-              <TouchableOpacity onPress={handleRestorePurchases} disabled={restoring || busy} activeOpacity={0.75}>
-                <Text style={{ fontSize: 11.5, fontWeight: '800', color: theme?.isLight ? theme.accentStrong : '#38bdf8' }}>
-                  {restoring
-                    ? (isTr ? 'Kontrol ediliyor...' : 'Checking...')
-                    : (isTr ? 'Satın Alımları Geri Yükle' : 'Restore Purchases')}
-                </Text>
-              </TouchableOpacity>
-            </View>
+          /* [web] Pro is not sold on the web yet */
+          <View style={styles.soonCard}>
+            <Ionicons name="time-outline" size={20} color={theme?.isLight ? theme.accentStrong : '#c4b5fd'} />
+            <Text style={[styles.soonText, theme?.isLight && { color: theme.textPrimary }]}>{t('proComingSoon')}</Text>
           </View>
         )}
 
@@ -632,7 +381,6 @@ export default function ProScreen() {
           </TouchableOpacity>
         </View>
 
-        <Text style={[styles.billingNote, theme?.isLight && { color: theme.textSecondary }]}>{t('proBillingNote')}</Text>
       </ScrollView>
 
       {/* Weekly Progress Digest Modal */}
@@ -706,21 +454,28 @@ export default function ProScreen() {
           </View>
         </View>
       </Modal>
-
-      <ModernAlertModal
-        visible={alertState.visible}
-        title={alertState.title}
-        message={alertState.message}
-        icon={alertState.icon}
-        iconColor={alertState.iconColor}
-        confirmText="Awesome"
-        onConfirm={() => setAlertState((s) => ({ ...s, visible: false }))}
-      />
     </LinearGradient>
   );
 }
 
 const styles = StyleSheet.create({
+  soonCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 9,
+    paddingVertical: 16,
+    marginBottom: 18,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: 'rgba(167, 139, 250, 0.45)',
+    backgroundColor: 'rgba(139, 92, 246, 0.18)',
+  },
+  soonText: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: '#ffffff',
+  },
   root: {
     flex: 1,
     backgroundColor: '#040817',
@@ -796,69 +551,6 @@ const styles = StyleSheet.create({
     lineHeight: 19,
     marginTop: 8,
     paddingHorizontal: 8,
-  },
-  plansWrap: {
-    marginBottom: 20,
-  },
-  plansRow: {
-    flexDirection: 'row',
-    gap: 12,
-    marginBottom: 14,
-  },
-  planCard: {
-    flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.78)',
-    borderRadius: 18,
-    padding: 14,
-    borderWidth: 1.5,
-    borderColor: 'rgba(148, 163, 184, 0.22)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    minHeight: 104,
-  },
-  planCardSelected: {
-    borderColor: '#34d399',
-    backgroundColor: 'rgba(16, 185, 129, 0.14)',
-  },
-  saveBadge: {
-    paddingHorizontal: 9,
-    paddingVertical: 3,
-    borderRadius: 999,
-    marginBottom: 6,
-  },
-  saveBadgeText: {
-    fontSize: 9.5,
-    fontWeight: '900',
-    color: '#ffffff',
-    letterSpacing: 0.5,
-  },
-  planName: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: '#e2e8f0',
-  },
-  planPrice: {
-    fontSize: 17,
-    fontWeight: '900',
-    color: '#ffffff',
-    marginTop: 4,
-  },
-  ctaWrap: {
-    borderRadius: 16,
-    overflow: 'hidden',
-  },
-  ctaButton3D: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    paddingVertical: 15,
-    borderRadius: 16,
-  },
-  ctaText: {
-    fontSize: 15,
-    fontWeight: '900',
-    color: '#1e1b4b',
   },
   activeProCard: {
     borderRadius: 20,
@@ -1090,12 +782,6 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     fontWeight: '800',
     color: '#ddd6fe',
-  },
-  billingNote: {
-    fontSize: 11,
-    color: '#64748b',
-    textAlign: 'center',
-    lineHeight: 16,
   },
   previewBackdrop: {
     flex: 1,

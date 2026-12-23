@@ -56,9 +56,45 @@ const enc = (v) => {
   return { stringValue: String(v) };
 };
 const dec = (v) => ('integerValue' in v ? Number(v.integerValue) : 'arrayValue' in v ? (v.arrayValue.values || []).map(dec) : Object.values(v)[0]);
-const base = 'projects/vocabsite-2a313/databases/(default)/documents';
+const base = 'projects/linguaweb-16d32/databases/(default)/documents';
 const toDoc = (col, id, data) => ({ name: `${base}/${col}/${encodeURIComponent(id)}`, fields: Object.fromEntries(Object.entries(data).map(([k, v]) => [k, enc(v)])) });
 const b64u = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+// With FIRESTORE_EMULATOR=host:port, Firestore traffic goes to the emulator, which enforces firestore.web.rules.
+const emulator = process.env.FIRESTORE_EMULATOR || '';
+const accounts = []; // { uid, email, password, verified }
+const mail = { error: '', requests: [] }; // error: what Firebase answers to the next e-mail requests
+const accountToken = (a) => {
+  const iat = Math.floor(Date.now() / 1000);
+  const claims = { iss: 'https://securetoken.google.com/linguaweb-16d32', aud: 'linguaweb-16d32', sub: a.uid, user_id: a.uid, auth_time: iat, iat, exp: iat + 3600, firebase: { identities: {}, sign_in_provider: a.email ? 'password' : 'anonymous' } };
+  if (a.email) Object.assign(claims, { email: a.email, email_verified: a.verified });
+  return `${b64u({ alg: 'none', typ: 'JWT' })}.${b64u(claims)}.`;
+};
+const uidOf = (jwt) => JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url')).sub;
+function authBackend(u, json, body) {
+  const session = (a) => [200, { idToken: accountToken(a), refreshToken: a.uid, localId: a.uid, email: a.email, expiresIn: '3600' }];
+  if (u.host === 'securetoken.googleapis.com') {
+    const a = accounts.find((x) => x.uid === new URLSearchParams(body).get('refresh_token'));
+    return a ? [200, { id_token: accountToken(a), access_token: accountToken(a), refresh_token: a.uid, expires_in: '3600', user_id: a.uid }] : [400, { error: { message: 'INVALID_REFRESH_TOKEN' } }];
+  }
+  const action = u.pathname.split(':')[1];
+  if (action === 'signUp') {
+    if (json.email && accounts.some((a) => a.email === json.email)) return [400, { error: { message: 'EMAIL_EXISTS' } }];
+    accounts.push({ uid: `fbuid${Date.now()}${accounts.length}`, email: json.email || '', password: json.password, verified: false });
+    return session(accounts.at(-1));
+  }
+  if (action === 'signInWithPassword') {
+    const a = accounts.find((x) => x.email === json.email && x.password === json.password);
+    return a ? session(a) : [400, { error: { message: 'INVALID_LOGIN_CREDENTIALS' } }];
+  }
+  const at = json?.idToken ? accounts.findIndex((a) => a.uid === uidOf(json.idToken)) : -1;
+  if (action === 'lookup' && at >= 0) return [200, { users: [{ localId: accounts[at].uid, email: accounts[at].email, emailVerified: accounts[at].verified }] }];
+  if (action === 'delete' && at >= 0) { accounts.splice(at, 1); return [200, {}]; }
+  if (action === 'sendOobCode') {
+    mail.requests.push({ ...json, account: accounts[at]?.email });
+    return mail.error ? [400, { error: { message: mail.error } }] : [200, { email: accounts[at]?.email }];
+  }
+  return [400, { error: { message: 'OPERATION_NOT_ALLOWED' } }];
+}
 const token = () => {
   const iat = Math.floor(Date.now() / 1000);
   return `${b64u({ alg: 'RS256' })}.${b64u({ sub: 'fb_me', user_id: 'fb_me', email: 'web@test.dev', iat, exp: iat + 3600 })}.x`;
@@ -68,6 +104,7 @@ function backend(method, url, body, headers = {}) {
   const u = new URL(url);
   const json = body ? (() => { try { return JSON.parse(body); } catch { return null; } })() : null;
   calls.push({ method, host: u.host, path: decodeURIComponent(u.pathname), json, body, auth: headers.Authorization || headers.authorization || '' });
+  if (emulator && /^(identitytoolkit|securetoken)\./.test(u.host)) return authBackend(u, json, body);
   if (u.host === 'identitytoolkit.googleapis.com') {
     if (u.pathname.endsWith('signInWithPassword')) {
       if (json.email !== 'web@test.dev' || json.password !== PASSWORD) return [400, { error: { code: 400, message: 'INVALID_LOGIN_CREDENTIALS' } }];
@@ -106,12 +143,15 @@ function backend(method, url, body, headers = {}) {
     if (u.pathname.endsWith('/completions')) return [200, { choices: [{ message: { content: json?.response_format ? reply : 'Groq says hi!' } }] }];
     return [404, {}];
   }
-  if (u.host === 'linguaapp.onrender.com') {
+  if (u.host === 'linguaweb.onrender.com') {
     if (u.pathname === '/api/ai/groq/chat') return [200, { ok: true, content: reply, text: reply, choices: [{ message: { content: reply } }] }];
+    if (emulator && u.pathname === '/api/community/users') return [503, { ok: false }]; // use the Firestore path
     if (u.pathname === '/api/community/users') return [200, { ok: true, users: Object.values(users) }];
     if (u.pathname === '/api/dm/signal') return [200, { ok: true, pairTs: 0, userTs: 0, serverNow: Date.now() }];
     if (u.pathname === '/api/ai/groq/whisper') return [200, { ok: true, text: 'hello there', language: 'english' }];
     if (u.pathname === '/api/ai/trial-status') return [200, { ok: true, used: 0, limit: 4, exhausted: false }];
+    // Same answer as the live server, which has no mail service.
+    if (u.pathname === '/api/auth/send-verification') return [200, { ok: false, fallbackRequired: true, code: 'CUSTOM_EMAIL_NOT_CONFIGURED' }];
     if (u.pathname === '/health') return [200, { ok: true }];
     return [404, { ok: false }];
   }
@@ -141,7 +181,10 @@ const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'lingua-chrome-'));
 const chrome = spawn(CHROME, [
   '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--lang=tr',
   '--disable-web-security', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream',
-  '--autoplay-policy=no-user-gesture-required', 'about:blank',
+  '--autoplay-policy=no-user-gesture-required',
+  // Keep drawing frames when the display sleeps; screenshots otherwise wait forever.
+  '--disable-gpu', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', '--disable-background-timer-throttling',
+  'about:blank',
 ], { stdio: ['ignore', 'ignore', 'pipe'] });
 const wsUrl = await new Promise((resolve, reject) => {
   let text = '';
@@ -158,13 +201,16 @@ const errors = [];
 const external = new Set();
 const send = (method, params = {}) => new Promise((resolve, reject) => {
   const id = ++seq;
-  waiting.set(id, { resolve, reject });
+  // A browser that stops answering must fail the run, not hang it.
+  const timer = setTimeout(() => { waiting.delete(id); reject(new Error(`Browser did not answer ${method}`)); }, 30000);
+  waiting.set(id, { resolve: (v) => { clearTimeout(timer); resolve(v); }, reject: (e) => { clearTimeout(timer); reject(e); } });
   ws.send(JSON.stringify({ id, method, params }));
 });
 ws.addEventListener('message', async ({ data }) => {
   const msg = JSON.parse(data);
   if (msg.id) {
     const w = waiting.get(msg.id);
+    if (!w) return;
     waiting.delete(msg.id);
     return msg.error ? w.reject(new Error(msg.error.message)) : w.resolve(msg.result);
   }
@@ -175,6 +221,10 @@ ws.addEventListener('message', async ({ data }) => {
     if (request.url.startsWith(origin) || /^(blob|data):/.test(request.url)) return send('Fetch.continueRequest', { requestId }).catch(() => {});
     let body = request.postData;
     if (request.hasPostData && !body) body = '';
+    if (emulator && request.url.startsWith('https://firestore.googleapis.com/')) {
+      calls.push({ method: request.method, host: 'firestore.googleapis.com', path: decodeURIComponent(new URL(request.url).pathname), body });
+      return send('Fetch.continueRequest', { requestId, url: request.url.replace('https://firestore.googleapis.com', `http://${emulator}`) }).catch(() => {});
+    }
     const reply = backend(request.method, request.url, body, request.headers);
     if (!reply) { external.add(new URL(request.url).host); return send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }).catch(() => {}); }
     return send('Fetch.fulfillRequest', {
@@ -225,6 +275,7 @@ const step = (name) => console.log(name);
 let failed = false;
 try {
   await import(`./${process.argv[3] || 'e2e.steps.mjs'}`).then((m) => m.default({
+    accounts, emulator, mail,
     ME, PEER, PAIR, PASSWORD, users, messages, calls, errors, external, missing, mobile, origin, sleep,
     setQuota: (v) => { quotaExhausted = v; }, send, size, js, shot, until, has, click, clickAt, byText, type, open, ok, step,
   }));

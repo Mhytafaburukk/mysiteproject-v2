@@ -39,8 +39,7 @@ async function queryUser(field, value) {
 async function readByUsername(name) {
   const res = await restGetDoc('users', name, 5000);
   if (res?.exists) return { ...res.data, username: res.data.username || name };
-  if (res === null) return null;
-  return queryUser('username', name);
+  return res === null ? null : undefined; // the document id is the username
 }
 
 async function findByUsername(name) {
@@ -142,6 +141,7 @@ export async function webLogin(identifier, password) {
         };
       }
       data.emailVerified = true;
+      await user.getIdToken(true).catch(() => {}); // rules check the verified claim
       setDoc(doc(db, 'users', username), { username, emailVerified: true }, { merge: true }).catch(() => {});
     }
 

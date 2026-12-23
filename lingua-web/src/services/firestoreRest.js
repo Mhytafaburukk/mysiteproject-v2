@@ -1,7 +1,7 @@
 // src/services/firestoreRest.js - Fast Timeout-Protected Firestore REST Client for React Native
 import { auth, firebaseConfig } from './firebase';
 
-const PROJECT_ID = String(firebaseConfig?.projectId || 'vocabsite-2a313').trim();
+const PROJECT_ID = String(firebaseConfig?.projectId || 'linguaweb-16d32').trim();
 const DOCS_BASE = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(PROJECT_ID)}/databases/(default)/documents`;
 
 let _quotaExceededUntil = 0;

@@ -1,5 +1,5 @@
 // src/screens/AuthScreen.js - Login & Register Screen
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -23,13 +23,27 @@ import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
 import LinguaMascot from '../components/LinguaMascot';
 import { startNativeClock, pingPongEase, periodicPulse } from '../utils/smoothClock';
+import { useFullPage, useIsDesktop } from '../hooks/useWebLayout';
 
 export default function AuthScreen() {
   const { login, register, checkEmailVerification, resendVerificationEmail } = useAuth();
   const { resetTo } = useNav();
   const { t } = useLanguage();
   const { getPageTheme } = useTheme();
+  // [web] The app replaces this screen as soon as the session exists, which can be before login()
+  // resolves. Go home at that moment; a later reset would undo a tab the user has already opened.
+  const mounted = useRef(true);
+  const goHome = () => { if (mounted.current) resetTo('Dashboard'); };
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      resetTo('Dashboard');
+    };
+  }, []);
   const theme = getPageTheme('Auth');
+  useFullPage(); // [web]
+  const isDesktop = useIsDesktop(); // [web] two columns from 900px
   const [isRegister, setIsRegister] = useState(false);
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
@@ -113,17 +127,19 @@ export default function AuthScreen() {
             username: res.username || trimmedUser,
             email: res.email || trimmedEmail,
             password,
+            mail: res.emailSent ? 'sent' : 'failed', // [web]
+            mailError: res.emailError || '',
           });
-          setResendCooldown(30);
+          setResendCooldown(res.emailSent ? 30 : 0);
         } else if (res.success) {
-          resetTo('Dashboard');
+          goHome();
         } else {
           Alert.alert('Lingua', res.message || 'Registration failed.');
         }
       } else {
         const res = await login(trimmedUser, password);
         if (res.success) {
-          resetTo('Dashboard');
+          goHome();
         } else if (res.needsVerification) {
           setPendingVerify({
             username: res.username || trimmedUser,
@@ -154,7 +170,7 @@ export default function AuthScreen() {
         const res = await login(pendingVerify.username, pendingVerify.password);
         if (res.success) {
           setPendingVerify(null);
-          resetTo('Dashboard');
+          goHome();
         } else {
           Alert.alert('Lingua', res.message || t('verifyEmailNotYet'));
           setPendingVerify(null);
@@ -172,11 +188,16 @@ export default function AuthScreen() {
     setLoading(true);
     try {
       const res = await resendVerificationEmail(pendingVerify.email, pendingVerify.password);
-      if (res?.success) {
+      if (res?.alreadyVerified) {
+        Alert.alert(t('verifyEmailTitle'), t('emailVerifiedSuccessMsg'));
+      } else if (res?.success) {
+        setPendingVerify((prev) => prev && { ...prev, mail: 'sent', mailError: '' });
         setResendCooldown(45);
         Alert.alert(t('verifyEmailTitle'), t('verifyEmailResent'));
       } else {
-        Alert.alert('Lingua', res?.message || t('verifyEmailNotYet'));
+        const mailError = res?.message || t('verifyEmailFailedDesc').replace('{email}', pendingVerify.email);
+        setPendingVerify((prev) => prev && { ...prev, mail: 'failed', mailError });
+        Alert.alert('Lingua', mailError);
       }
     } finally {
       setLoading(false);
@@ -193,11 +214,12 @@ export default function AuthScreen() {
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={{ flex: 1 }}
       >
-        <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
+        <ScrollView contentContainerStyle={[styles.scrollContent, isDesktop && styles.scrollContentDesktop]} keyboardShouldPersistTaps="handled">
           {/* Brand Hero */}
           <Animated.View
             style={[
               styles.heroSection,
+              isDesktop && styles.heroSectionDesktop,
               {
                 opacity: heroAnim,
                 transform: [
@@ -211,35 +233,41 @@ export default function AuthScreen() {
               },
             ]}
           >
-            <View style={styles.heroBadgeStage}>
+            <View style={[styles.heroBadgeStage, isDesktop && styles.heroBadgeStageDesktop]}>
               <Animated.View
                 style={[
                   styles.heroAmbientGlow,
+                  isDesktop && styles.heroAmbientGlowDesktop,
                   { opacity: glowOpacity },
                 ]}
               />
               <Animated.View
                 style={[
                   styles.heroRippleRing,
+                  isDesktop && styles.heroRippleRingDesktop,
                   {
                     opacity: rippleOpacity,
                     transform: [{ scale: rippleScale }],
                   },
                 ]}
               />
-              <LinguaMascot variant="hero" size={126} />
+              <LinguaMascot key={isDesktop ? 'desktop' : 'phone'} variant="hero" size={isDesktop ? 300 : 126} />
             </View>
 
-            <Text style={[styles.brandTitle, theme.isLight && { color: theme.textPrimary }]}>Lingua</Text>
-            <Text style={[styles.brandSubtitle, theme.isLight && { color: theme.textSecondary }]}>
+            <Text style={[styles.brandTitle, isDesktop && styles.brandTitleDesktop, theme.isLight && { color: theme.textPrimary }]}>Lingua</Text>
+            <Text style={[styles.brandSubtitle, isDesktop && styles.brandSubtitleDesktop, theme.isLight && { color: theme.textSecondary }]}>
               Speak beyond borders.
             </Text>
+            {isDesktop && (
+              <Text style={[styles.brandIntro, theme.isLight && { color: theme.textSecondary }]}>{t('onbHeroSub')}</Text>
+            )}
           </Animated.View>
 
           {/* Card Form */}
           <Animated.View
             style={[
               styles.card,
+              isDesktop && styles.cardDesktop,
               theme.isLight && { backgroundColor: theme.surfaceTint1, borderColor: theme.borderTint },
               {
                 opacity: cardAnim,
@@ -261,8 +289,12 @@ export default function AuthScreen() {
               </View>
               <Text style={styles.verifyTitle}>{t('verifyEmailTitle')}</Text>
               <Text style={styles.verifyDesc}>
-                {t('verifyEmailDesc').replace('{email}', pendingVerify.email || pendingVerify.username)}
+                {t({ sent: 'verifyEmailDesc', failed: 'verifyEmailFailedDesc' }[pendingVerify.mail] || 'verifyEmailPendingDesc')
+                  .replace('{email}', pendingVerify.email || pendingVerify.username)}
               </Text>
+              {!!pendingVerify.mailError && (
+                <Text style={styles.verifyError} accessibilityRole="alert">{pendingVerify.mailError}</Text>
+              )}
 
               <TouchableOpacity
                 style={[styles.submitBtn, { width: '100%', marginTop: 14 }]}
@@ -430,7 +462,38 @@ const styles = StyleSheet.create({
     paddingTop: 60,
     paddingBottom: 40,
     justifyContent: 'center',
+    // [web] The background fills the window; below 900px the form keeps its phone width.
+    width: '100%',
+    maxWidth: 520,
+    alignSelf: 'center',
   },
+  // [web] 900px and wider: mascot and intro on the left, form on the right.
+  scrollContentDesktop: {
+    flexGrow: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 72,
+    maxWidth: 1120,
+    paddingHorizontal: 40,
+    paddingVertical: 40,
+    paddingTop: 40,
+  },
+  heroSectionDesktop: { flex: 1, marginBottom: 0 },
+  heroBadgeStageDesktop: { width: 320, height: 310, marginBottom: 20 },
+  heroAmbientGlowDesktop: { width: 270, height: 270, borderRadius: 135 },
+  heroRippleRingDesktop: { width: 220, height: 220, borderRadius: 64 },
+  brandTitleDesktop: { fontSize: 56 },
+  brandSubtitleDesktop: { fontSize: 20, lineHeight: 28, maxWidth: 460 },
+  brandIntro: {
+    marginTop: 14,
+    maxWidth: 420,
+    fontSize: 16,
+    lineHeight: 25,
+    textAlign: 'center',
+    color: '#cbd5e1',
+  },
+  cardDesktop: { flex: 1, maxWidth: 440, padding: 28 },
   heroSection: {
     alignItems: 'center',
     marginBottom: 32,
@@ -610,6 +673,13 @@ const styles = StyleSheet.create({
     color: '#cbd5e1',
     textAlign: 'center',
     lineHeight: 19,
+  },
+  verifyError: {
+    marginTop: 10,
+    fontSize: 13,
+    lineHeight: 19,
+    textAlign: 'center',
+    color: '#fda4af',
   },
   verifySecondaryBtn: {
     marginTop: 12,

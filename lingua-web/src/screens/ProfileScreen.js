@@ -837,7 +837,7 @@ export default function ProfileScreen() {
                 </View>
                 <TouchableOpacity onPress={() => navigate('Pro')} style={styles.resetThemeBtn}>
                   <Text style={[styles.resetThemeText, { color: '#059669' }]}>
-                    {isPro ? t('proActiveBannerTitle') : t('upgradeToProBtn')}
+                    {isPro ? t('proActiveBannerTitle') : t('proComingSoon')}
                   </Text>
                 </TouchableOpacity>
               </View>
@@ -953,12 +953,8 @@ export default function ProfileScreen() {
                             message: t('proThemeLockedNote'),
                             icon: 'sparkles',
                             iconColor: '#a855f7',
-                            confirmText: t('upgradeToProBtn'),
-                            cancelText: t('cancelBtn'),
-                            onConfirm: () => {
-                              setModernAlert((s) => ({ ...s, visible: false }));
-                              navigate('Pro');
-                            },
+                            confirmText: 'OK',
+                            onConfirm: () => setModernAlert((s) => ({ ...s, visible: false })),
                           });
                           return;
                         }
@@ -1104,7 +1100,7 @@ export default function ProfileScreen() {
                     borderWidth: 1,
                     borderColor: theme.borderTint || theme.border || 'rgba(148,163,184,0.16)',
                   }}
-                  onPress={() => Linking.openURL('https://linguaapp.onrender.com/privacy').catch(() => {})}
+                  onPress={() => Linking.openURL('https://linguaweb.onrender.com/privacy').catch(() => {})}
                   activeOpacity={0.85}
                 >
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>

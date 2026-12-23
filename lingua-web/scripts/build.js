@@ -15,7 +15,7 @@ Object.assign(env, {
   EXPO_NO_TELEMETRY: '1',
   EXPO_OFFLINE: '1',
   CI: '1',
-  EXPO_PUBLIC_AI_PROXY_URL: 'https://linguaapp.onrender.com',
+  EXPO_PUBLIC_AI_PROXY_URL: 'https://linguaweb.onrender.com',
 });
 
 const result = spawnSync('npx', ['--no-install', 'expo', 'export', '--platform', 'web', '--output-dir', 'dist'], {

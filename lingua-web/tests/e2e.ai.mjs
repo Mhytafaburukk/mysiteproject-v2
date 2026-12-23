@@ -10,6 +10,9 @@ export default async function run(t) {
   await type('input[type=password]', PASSWORD);
   await clickAt(`[...document.querySelectorAll('div')].filter((e) => e.textContent.trim().endsWith('→') && e.children.length === 0).at(-1)`, 'login');
   await until(has('Sohbetler'), 'dashboard', 15000);
+  await js(`location.hash = '#/WordList'`);
+  await sleep(2500);
+  ok(await js(`location.hash === '#/WordList'`), 'a screen opened right after login stays open');
 
   const practise = async (name) => {
     await open('#/VideoCall');
@@ -49,6 +52,7 @@ export default async function run(t) {
   await click('Key / Pro');
   await sleep(700);
   await shot('ai-access');
+  ok(await js(has('Pro web’de yakında')), 'choice dialog says Pro is coming, own key still offered');
   await click('Key Bağla');
   await type('input[placeholder^="gsk_"]', 'gsk_personalkey1234567890');
   await click('Kaydet ve Devam Et');
@@ -57,5 +61,5 @@ export default async function run(t) {
   await practise('direct');
   const direct = calls.find((c) => c.host === 'api.groq.com' && c.path.endsWith('/transcriptions'));
   ok(direct?.auth === 'Bearer gsk_personalkey1234567890', 'speech goes straight to Groq with the personal key');
-  ok(!calls.some((c) => c.host === 'linguaapp.onrender.com' && (c.body || '').includes('gsk_personalkey')), 'personal key is never sent to Render');
+  ok(!calls.some((c) => c.host === 'linguaweb.onrender.com' && (c.body || '').includes('gsk_personalkey')), 'personal key is never sent to Render');
 }

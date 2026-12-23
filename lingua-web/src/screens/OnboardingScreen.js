@@ -338,7 +338,7 @@ export default function OnboardingScreen({ onComplete }) {
                     </Text>
                     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 5 }}>
                       <TouchableOpacity
-                        onPress={() => Linking.openURL('https://linguaapp.onrender.com/privacy').catch(() => {})}
+                        onPress={() => Linking.openURL('https://linguaweb.onrender.com/privacy').catch(() => {})}
                         hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                       >
                         <Text style={{ fontSize: 11, fontWeight: '700', color: isLight ? theme.accentStrong : '#7dd3fc', textDecorationLine: 'underline' }}>

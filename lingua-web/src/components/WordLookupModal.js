@@ -304,8 +304,8 @@ export default function WordLookupModal({
                     ? t('lookupSavedBtn')
                     : !isPro && remainingSaves <= 0
                     ? nativeLang === 'tr'
-                      ? 'Günlük Hak Doldu • Pro ile Sınırsız'
-                      : 'Daily Limit Reached • Go Pro'
+                      ? 'Günlük Hak Doldu • Pro web’de yakında'
+                      : 'Daily Limit Reached • Pro coming soon'
                     : t('lookupSaveBtn')}
                 </Text>
               </TouchableOpacity>

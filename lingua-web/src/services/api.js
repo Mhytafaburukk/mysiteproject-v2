@@ -205,7 +205,7 @@ export const Api = {
   async fetchNotificationInbox() {
     try {
       const proxy = getAiProxyConfig();
-      const baseUrl = (proxy.enabled && proxy.url ? proxy.url : 'https://linguaapp.onrender.com').replace(/\/$/, '');
+      const baseUrl = (proxy.enabled && proxy.url ? proxy.url : 'https://linguaweb.onrender.com').replace(/\/$/, '');
       const token = await auth?.currentUser?.getIdToken?.().catch(() => '');
       if (!token) return { ok: false, items: [] };
       const controller = new AbortController();

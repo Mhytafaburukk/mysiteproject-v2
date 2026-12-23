@@ -24,6 +24,7 @@ import {
   deleteUser,
   reload
 } from 'firebase/auth';
+import { continueUrlFor, mailErrorText, wasMailSent } from '../../web/lib/verificationMail.mjs';
 
 export const ONLINE_TTL_MS = 90000;
 
@@ -36,7 +37,7 @@ export function isUserCurrentlyOnline(data) {
   );
 }
 import { Platform } from 'react-native';
-import { db, auth } from './firebase';
+import { db, auth, firebaseConfig } from './firebase';
 import Storage from './storage';
 import AIService from './aiService';
 import { setCachedUserAvatar } from '../utils/avatar';
@@ -152,14 +153,6 @@ function raceTimeout(promise, ms = 5000, fallbackValue = null) {
   ]);
 }
 
-function normalizeDmHandle(v) {
-  return String(v || '')
-    .trim()
-    .replace(/İ/g, 'I')
-    .replace(/ı/g, 'i')
-    .toLowerCase();
-}
-
 export function getCachedUserInfoSync(username) {
   const clean = String(username || '').trim();
   if (!clean) return null;
@@ -267,6 +260,7 @@ export function decryptContent(cipherText, pairId, sender = '', receiver = '') {
 // ─────────────────────────────────────────────────
 // Default AI tutors
 // ─────────────────────────────────────────────────
+const AI_HANDLES = ['English_Mentor', 'English_AI', 'Sarah_Tutor', 'David_Tutor'];
 const DEFAULT_AI_TUTORS = [
   {
     username: 'English_Mentor',
@@ -292,6 +286,18 @@ const DEFAULT_AI_TUTORS = [
   }
 ];
 
+const SEND_VERIFICATION_TIMEOUT_MS = 10000;
+
+/** [web] Public list of domains that Firebase accepts in e-mail links; null if it cannot be read. */
+async function authorizedDomains() {
+  if (window.location.protocol !== 'https:') return null;
+  const read = fetch(`https://identitytoolkit.googleapis.com/v1/projects?key=${firebaseConfig.apiKey}`)
+    .then((res) => (res.ok ? res.json() : null))
+    .then((data) => data?.authorizedDomains || null)
+    .catch(() => null);
+  return raceTimeout(read, 4000, null);
+}
+
 export const FirebaseService = {
   async validateEmailOnServer(email) {
     const cleanEmail = String(email || '').trim().toLowerCase();
@@ -299,7 +305,7 @@ export const FirebaseService = {
       return { valid: false, message: 'Geçerli bir e-posta adresi giriniz.' };
     }
     const proxyUrl = String(
-      process.env.EXPO_PUBLIC_AI_PROXY_URL || 'https://linguaapp.onrender.com'
+      process.env.EXPO_PUBLIC_AI_PROXY_URL || 'https://linguaweb.onrender.com'
     )
       .trim()
       .replace(/\/$/, '');
@@ -344,25 +350,27 @@ export const FirebaseService = {
       return { success: false, message: 'Şifre en az 6 karakter olmalıdır.' };
     }
 
+    if (cleanUser.length > 40 || cleanUser.includes('/') || cleanUser.includes('___')) {
+      return { success: false, message: 'Bu kullanıcı adı kullanılamaz.' };
+    }
+
     const emailCheck = await this.validateEmailOnServer(cleanEmail);
     if (!emailCheck.valid) {
       return { success: false, message: emailCheck.message };
     }
 
+    // [web] Profiles are readable only with a session, so the account comes first and is
+    // removed again if the profile cannot be created. Firebase Auth itself rejects used e-mails.
+    let newAccount = null;
     try {
       const userRef = doc(db, 'users', cleanUser);
+      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+      newAccount = cred.user;
       const existing = await getDoc(userRef);
       if (existing.exists()) {
+        await deleteUser(newAccount).catch(() => signOut(auth).catch(() => { }));
         return { success: false, message: 'Bu kullanıcı adı zaten alınmış!' };
       }
-
-      const emailSnap = await getDocs(query(collection(db, 'users'), where('email', '==', cleanEmail)));
-      if (!emailSnap.empty) {
-        return { success: false, message: 'Bu e-posta adresi zaten kayıtlı!' };
-      }
-
-      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-      await this.sendBrandedVerificationEmail(cred.user, 'tr', cleanUser);
 
       const uid = `uid_${cleanUser.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
       const newUser = {
@@ -378,8 +386,9 @@ export const FirebaseService = {
         isVerified: false,
         showInCommunity: true,
         practiceTrialUsed: 0,
-        nativeLang: 'tr',
-        learningLang: 'en',
+        // [web] The community matches people by these, so store what was chosen at the start.
+        nativeLang: (await Storage.get('@app_native_lang', null)) || 'tr',
+        learningLang: (await Storage.get('@app_learning_lang', null)) || 'en',
         followers: ['English_Mentor'],
         following: ['English_Mentor'],
         favorites: [],
@@ -387,12 +396,29 @@ export const FirebaseService = {
       };
 
       await setDoc(userRef, newUser);
+      newAccount = null;
+      // The account exists now, so a failed e-mail does not undo it: the next screen shows
+      // the reason and can send it again.
+      let emailSent = false;
+      let emailError = '';
+      try {
+        const mail = await this.sendBrandedVerificationEmail(cred.user, 'tr', cleanUser);
+        emailSent = wasMailSent(mail);
+        if (!emailSent) emailError = mail?.error || mailErrorText({ code: mail?.code });
+      } catch (mailErr) {
+        console.warn('Verification e-mail error:', mailErr?.code || mailErr?.message);
+        emailError = mailErrorText(mailErr);
+      }
       await Storage.set(Storage.KEYS.AUTH_USER, cleanUser);
       await Storage.set('USER_UID', uid);
       await Storage.set('@lingua_fb_cred_v1', { email: cleanEmail, password, username: cleanUser }).catch(() => { });
-      return { success: true, needsVerification: true, username: cleanUser, email: cleanEmail, uid };
+      return { success: true, needsVerification: true, username: cleanUser, email: cleanEmail, uid, emailSent, emailError };
     } catch (err) {
+      if (newAccount) await deleteUser(newAccount).catch(() => signOut(auth).catch(() => { }));
       const code = err?.code || '';
+      if (code === 'permission-denied') {
+        return { success: false, message: 'Bu kullanıcı adı kullanılamıyor. Lütfen başka bir ad deneyin.' };
+      }
       if (code === 'auth/email-already-in-use') {
         return { success: false, message: 'Bu e-posta adresi Firebase üzerinde zaten kayıtlı.' };
       }
@@ -419,6 +445,7 @@ export const FirebaseService = {
       await reload(auth.currentUser);
       if (auth.currentUser.emailVerified) {
         if (username) {
+          await auth.currentUser.getIdToken(true); // [web] rules check the verified claim
           await setDoc(
             doc(db, 'users', username.trim()),
             { username: username.trim(), emailVerified: true },
@@ -445,7 +472,7 @@ export const FirebaseService = {
     if (!targetUser) return { sentVia: 'none' };
     try {
       const proxyUrl = String(
-        process.env.EXPO_PUBLIC_AI_PROXY_URL || 'https://linguaapp.onrender.com'
+        process.env.EXPO_PUBLIC_AI_PROXY_URL || 'https://linguaweb.onrender.com'
       )
         .trim()
         .replace(/\/$/, '');
@@ -457,9 +484,11 @@ export const FirebaseService = {
           Authorization: `Bearer ${idToken}`,
         };
         if (secret) headers['X-App-Secret'] = secret;
+        // [web] A sleeping server must not hold up the e-mail; Firebase sends it instead.
         const res = await fetch(`${proxyUrl}/api/auth/send-verification`, {
           method: 'POST',
           headers,
+          signal: AbortSignal.timeout(SEND_VERIFICATION_TIMEOUT_MS),
           body: JSON.stringify({
             lang,
             username,
@@ -481,16 +510,16 @@ export const FirebaseService = {
         }
       }
     } catch (_) { }
-    if (targetEmail && !forceReverify) {
+    // [web] Firebase's plain verification goes to the account's current address only.
+    if (targetEmail && (!forceReverify || targetEmail.trim().toLowerCase() !== (targetUser.email || '').toLowerCase())) {
       return { sentVia: 'needs_client_update_email' };
     }
-    const proxyBase = String(process.env.EXPO_PUBLIC_AI_PROXY_URL || 'https://linguaapp.onrender.com').trim().replace(/\/$/, '');
+    // [web] Throws when Firebase refuses, so callers can show the reason.
+    const url = continueUrlFor(window.location.origin, await authorizedDomains());
     try {
-      await sendEmailVerification(targetUser, {
-        url: `${proxyBase}/auth/action?verified=1&lang=${encodeURIComponent(lang === 'tr' ? 'tr' : 'en')}`,
-        handleCodeInApp: false,
-      });
-    } catch (_) {
+      await sendEmailVerification(targetUser, url ? { url, handleCodeInApp: false } : undefined);
+    } catch (err) {
+      if (!url || !/continue-uri/.test(err?.code || '')) throw err;
       await sendEmailVerification(targetUser);
     }
     return { sentVia: 'firebase' };
@@ -499,16 +528,20 @@ export const FirebaseService = {
   async resendVerificationEmail(email, password, lang = 'tr', username = '') {
     try {
       const cleanEmail = (email || '').trim().toLowerCase();
-      if (!auth.currentUser && cleanEmail && password) {
+      // [web] Also when another account is signed in: the mail must go to this address.
+      if ((auth.currentUser?.email || '').toLowerCase() !== cleanEmail && cleanEmail && password) {
         await signInWithEmailAndPassword(auth, cleanEmail, password);
       }
-      if (!auth.currentUser) {
-        return { success: false, message: 'Oturum açılamadı.' };
+      if (!auth.currentUser || (cleanEmail && (auth.currentUser.email || '').toLowerCase() !== cleanEmail)) {
+        return { success: false, message: mailErrorText({ code: 'auth/no-session' }) };
       }
-      await this.sendBrandedVerificationEmail(auth.currentUser, lang, username);
+      const mail = await this.sendBrandedVerificationEmail(auth.currentUser, lang, username);
+      if (mail?.alreadyVerified) return { success: true, alreadyVerified: true };
+      if (!wasMailSent(mail)) return { success: false, message: mail?.error || mailErrorText({ code: mail?.code }) };
       return { success: true };
     } catch (err) {
-      return { success: false, message: err?.message || 'E-posta gönderilemedi.' };
+      console.warn('Verification e-mail error:', err?.code || err?.message);
+      return { success: false, message: mailErrorText(err) };
     }
   },
 
@@ -957,70 +990,18 @@ export const FirebaseService = {
           if (!cleanName || isFirestoreQuotaExhausted()) return [];
           const light = Boolean(opts?.light);
           const limitCount = light ? 80 : 120;
-          const lowerName = cleanName.toLowerCase();
-          const tasks = [
+          // [web] Rules only allow queries on the caller's own uid.
+          const uid = String(auth?.currentUser?.uid || myFbUid || '').trim();
+          if (!uid) return [];
+          const tasks = ['senderId', 'receiverId'].map((field) =>
             restRunQuery({
               collectionId: 'messages',
-              filters: [{ field: 'sender', value: cleanName }],
+              filters: [{ field, value: uid }],
               limit: limitCount,
               timeoutMs: 3800,
               selectFields: CONVERSATION_SUMMARY_FIELDS,
-            }),
-            restRunQuery({
-              collectionId: 'messages',
-              filters: [{ field: 'receiver', value: cleanName }],
-              limit: limitCount,
-              timeoutMs: 3800,
-              selectFields: CONVERSATION_SUMMARY_FIELDS,
-            }),
-          ];
-          if (!light) {
-              if (myFbUid) {
-                tasks.push(
-                  restRunQuery({
-                    collectionId: 'messages',
-                    filters: [{ field: 'senderId', value: myFbUid }],
-                    limit: 100,
-                    timeoutMs: 3800,
-                    selectFields: CONVERSATION_SUMMARY_FIELDS,
-                  }),
-                  restRunQuery({
-                    collectionId: 'messages',
-                    filters: [{ field: 'receiverId', value: myFbUid }],
-                    limit: 100,
-                    timeoutMs: 3800,
-                    selectFields: CONVERSATION_SUMMARY_FIELDS,
-                  })
-                );
-              } else if (mySynthUid) {
-                tasks.push(
-                  restRunQuery({
-                    collectionId: 'messages',
-                    filters: [{ field: 'receiverId', value: mySynthUid }],
-                    limit: 100,
-                    timeoutMs: 3800,
-                    selectFields: CONVERSATION_SUMMARY_FIELDS,
-                  })
-                );
-              } else if (lowerName !== cleanName) {
-                tasks.push(
-                  restRunQuery({
-                    collectionId: 'messages',
-                    filters: [{ field: 'sender', value: lowerName }],
-                    limit: 80,
-                    timeoutMs: 3800,
-                    selectFields: CONVERSATION_SUMMARY_FIELDS,
-                  }),
-                  restRunQuery({
-                    collectionId: 'messages',
-                    filters: [{ field: 'receiver', value: lowerName }],
-                    limit: 80,
-                    timeoutMs: 3800,
-                    selectFields: CONVERSATION_SUMMARY_FIELDS,
-                  })
-                );
-              }
-            }
+            })
+          );
 
             const restResults = await Promise.all(tasks);
             const anyRestSucceeded = restResults.some((r) => Array.isArray(r));
@@ -1047,11 +1028,8 @@ export const FirebaseService = {
             const emptySnap = { forEach: () => { } };
             const sdkSnaps = await raceTimeout(
               Promise.all([
-                myFbUid ? getDocs(query(msgRef, where('senderId', '==', myFbUid))).catch(() => emptySnap) : Promise.resolve(emptySnap),
-                myFbUid ? getDocs(query(msgRef, where('receiverId', '==', myFbUid))).catch(() => emptySnap) : Promise.resolve(emptySnap),
-                getDocs(query(msgRef, where('sender', '==', cleanName))).catch(() => emptySnap),
-                getDocs(query(msgRef, where('receiver', '==', cleanName))).catch(() => emptySnap),
-                mySynthUid ? getDocs(query(msgRef, where('receiverId', '==', mySynthUid))).catch(() => emptySnap) : Promise.resolve(emptySnap),
+                getDocs(query(msgRef, where('senderId', '==', uid))).catch(() => emptySnap),
+                getDocs(query(msgRef, where('receiverId', '==', uid))).catch(() => emptySnap),
               ]),
               2500,
               []
@@ -1093,16 +1071,7 @@ export const FirebaseService = {
               const u2 = (user2 || 'English_Mentor').trim();
               const silent = Boolean(opts?.silent);
               const pairId = [u1, u2].sort().join('___');
-              const pairIdLower = [u1.toLowerCase(), u2.toLowerCase()].sort().join('___');
               const localKey = `${Storage.KEYS.CHAT_CACHE}_${pairId}`;
-              const u1Norm = normalizeDmHandle(u1);
-              const u2Norm = normalizeDmHandle(u2);
-              const isThisPairDoc = (m) => {
-                const sn = normalizeDmHandle(m?.sender);
-                const rn = normalizeDmHandle(m?.receiver);
-                return (sn === u1Norm && rn === u2Norm) || (sn === u2Norm && rn === u1Norm);
-              };
-
               const existingCached = (await Storage.get(localKey).catch(() => [])) || [];
               const cachedMediaById = new Map();
               if (Array.isArray(existingCached)) {
@@ -1123,71 +1092,36 @@ export const FirebaseService = {
 
               try {
                 const myFbUid = String(auth?.currentUser?.uid || '').trim();
-                const restQueries = [
-                  restRunQuery({
-                    collectionId: 'messages',
-                    filters: [{ field: 'pairId', value: pairId }],
-                    limit: silent ? 100 : 200,
-                    timeoutMs: 3800,
-                    selectFields: DM_META_FIELDS,
-                  }),
-                ];
-                if (!silent) {
-                  if (pairIdLower !== pairId) {
-                    restQueries.push(
-                      restRunQuery({
-                        collectionId: 'messages',
-                        filters: [{ field: 'pairId', value: pairIdLower }],
-                        limit: 120,
-                        timeoutMs: 3800,
-                        selectFields: DM_META_FIELDS,
-                      })
-                    );
-                  }
-                  if (myFbUid && existingCached.length === 0) {
-                    restQueries.push(
-                      restRunQuery({
-                        collectionId: 'messages',
-                        filters: [{ field: 'senderId', value: myFbUid }],
-                        limit: 120,
-                        timeoutMs: 3800,
-                        selectFields: DM_META_FIELDS,
-                      }),
-                      restRunQuery({
-                        collectionId: 'messages',
-                        filters: [{ field: 'receiverId', value: myFbUid }],
-                        limit: 120,
-                        timeoutMs: 3800,
-                        selectFields: DM_META_FIELDS,
-                      })
-                    );
-                  }
-                }
-
-                const restResults = await Promise.all(restQueries);
-                const anyRestOk = restResults.some((r) => Array.isArray(r));
+                // [web] Rules only allow queries on the caller's own uid: what I sent, and what I received.
+                const restResults = await Promise.all(
+                  (myFbUid ? ['senderId', 'receiverId'] : []).map((field) =>
+                    restRunQuery({
+                      collectionId: 'messages',
+                      filters: [{ field: 'pairId', value: pairId }, { field, value: myFbUid }],
+                      limit: silent ? 100 : 200,
+                      timeoutMs: 3800,
+                      selectFields: DM_META_FIELDS,
+                    })
+                  )
+                );
+                // Half a conversation must not replace the cached whole.
+                const restOk = Boolean(myFbUid) && restResults.every((r) => Array.isArray(r));
                 const rawMap = new Map();
 
-                restResults.forEach((rows, idx) => {
-                  if (!Array.isArray(rows)) return;
+                if (restOk) restResults.forEach((rows) => {
                   rows.forEach((docObj) => {
-                    if (!docObj?.id) return;
-                    if (idx >= (pairIdLower !== pairId ? 2 : 1) && !isThisPairDoc(docObj)) {
-                      return;
-                    }
-                    if (!rawMap.has(docObj.id)) {
-                      rawMap.set(docObj.id, docObj);
-                    }
+                    if (docObj?.id) rawMap.set(docObj.id, docObj);
                   });
                 });
 
-                if (!anyRestOk && !isFirestoreQuotaExhausted() && !silent) {
-                  const q = query(collection(db, 'messages'), where('pairId', '==', pairId));
-                  const snap = await raceTimeout(getDocs(q), 2500, null);
-                  if (snap) {
-                    snap.forEach((d) => {
-                      if (!rawMap.has(d.id)) rawMap.set(d.id, { id: d.id, ...d.data() });
-                    });
+                if (!restOk && myFbUid && !isFirestoreQuotaExhausted() && !silent) {
+                  const snaps = await Promise.all(['senderId', 'receiverId'].map((field) => raceTimeout(
+                    getDocs(query(collection(db, 'messages'), where('pairId', '==', pairId), where(field, '==', myFbUid))),
+                    2500,
+                    null
+                  )));
+                  if (snaps.every(Boolean)) {
+                    snaps.forEach((snap) => snap.forEach((d) => rawMap.set(d.id, { id: d.id, ...d.data() })));
                   }
                 }
 
@@ -1284,8 +1218,14 @@ export const FirebaseService = {
                       (await Storage.get('USER_UID')) ||
                       `uid_${s.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
                     const cachedPartner = getCachedUserInfoSync(r);
+                    let partnerUid = String(cachedPartner?.firebaseUid || '').trim();
+                    if (!partnerUid && !AI_HANDLES.includes(r)) {
+                      // [web] Without the real uid the receiver could not read the message.
+                      const found = await restGetDoc('users', r, 3500, ['username', 'firebaseUid']);
+                      partnerUid = String(found?.data?.firebaseUid || '').trim();
+                    }
                     const receiverUid =
-                      String(cachedPartner?.firebaseUid || cachedPartner?.uid || '').trim() ||
+                      partnerUid ||
                       `uid_${r.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
 
                     const messageType = extras.messageType || 'text';
@@ -1474,12 +1414,15 @@ export const FirebaseService = {
                     const localKey = `${Storage.KEYS.CHAT_CACHE}_${pairId}`;
                     await Storage.remove(localKey);
                     try {
-                      const q = query(collection(db, 'messages'), where('pairId', '==', pairId));
-                      const snap = await getDocs(q);
+                      const myUid = String(auth?.currentUser?.uid || '').trim();
+                      if (!myUid) return { success: false };
+                      const snaps = await Promise.all(['senderId', 'receiverId'].map((field) => getDocs(
+                        query(collection(db, 'messages'), where('pairId', '==', pairId), where(field, '==', myUid)) // [web]
+                      )));
                       const deletions = [];
-                      snap.forEach((docSnap) => {
+                      snaps.forEach((snap) => snap.forEach((docSnap) => {
                         deletions.push(deleteDoc(doc(db, 'messages', docSnap.id)));
-                      });
+                      }));
                       await Promise.all(deletions);
                       return { success: true };
                     } catch (err) {
@@ -1622,7 +1565,7 @@ export const FirebaseService = {
 
                     // 1. Prefer hardened backend endpoint POST /api/reports (Telegram + 3-report auto-hide + cooldown dedup)
                     const proxyUrl = String(
-                      process.env.EXPO_PUBLIC_AI_PROXY_URL || 'https://linguaapp.onrender.com'
+                      process.env.EXPO_PUBLIC_AI_PROXY_URL || 'https://linguaweb.onrender.com'
                     ).trim().replace(/\/$/, '');
                     const proxySecret = String(process.env.EXPO_PUBLIC_AI_PROXY_SECRET || '').trim();
                     let backendAttemptFailed = false;
@@ -2165,15 +2108,14 @@ export const FirebaseService = {
                         await verifyBeforeUpdateEmail(auth.currentUser, cleanEmail);
                         verificationSent = true;
                       } catch (retryErr) {
-                        return { success: false, message: retryErr?.message || 'Doğrulama bağlantısı gönderilemedi.' };
+                        return { success: false, message: mailErrorText(retryErr) };
                       }
                     } else {
-                      return { success: false, message: authErr?.message || 'Doğrulama e-postası gönderilemedi.' };
+                      return { success: false, message: mailErrorText(authErr) };
                     }
                   }
                 } else {
-                  await this.sendBrandedVerificationEmail(authUser, 'tr', cleanUser, '', true);
-                  verificationSent = true;
+                  verificationSent = wasMailSent(brandedRes); // [web] already sent above; not twice
                 }
 
                 await setDoc(
@@ -2193,7 +2135,10 @@ export const FirebaseService = {
                 return { success: true, email: cleanEmail, emailVerified: false, verificationSent };
               } catch (err) {
                 console.warn('Firestore updateEmail error:', err);
-                return { success: false, message: err?.message || 'E-posta güncellenemedi.' };
+                return {
+                  success: false,
+                  message: /^auth\//.test(err?.code || '') ? mailErrorText(err) : err?.message || 'E-posta güncellenemedi.',
+                };
               }
             },
 
@@ -2215,7 +2160,7 @@ export const FirebaseService = {
 
                 // 1. Authoritative server verification (checks OTP code OR fresh challengeId link click, ignores stale Firebase flags)
                 const proxyUrl = String(
-                  process.env.EXPO_PUBLIC_AI_PROXY_URL || 'https://linguaapp.onrender.com'
+                  process.env.EXPO_PUBLIC_AI_PROXY_URL || 'https://linguaweb.onrender.com'
                 )
                   .trim()
                   .replace(/\/$/, '');
@@ -2240,6 +2185,8 @@ export const FirebaseService = {
                     const data = await res.json().catch(() => ({}));
                     if (res.ok && data?.ok) {
                       if (data.verified) {
+                        // [web] The server has already saved this; the token may still hold the old address.
+                        await activeUser.getIdToken(true).catch(() => { });
                         await setDoc(
                           userRef,
                           {
@@ -2252,7 +2199,7 @@ export const FirebaseService = {
                             emailVerified: true,
                           },
                           { merge: true }
-                        );
+                        ).catch(() => { });
                         return { success: true, verified: true, email: data.email || targetEmail };
                       }
                       return { success: true, verified: false, email: targetEmail };
@@ -2293,6 +2240,7 @@ export const FirebaseService = {
                   (auth.currentUser.email || '').toLowerCase() === targetEmail &&
                   auth.currentUser.emailVerified
                 ) {
+                  await auth.currentUser.getIdToken(true); // [web]
                   await setDoc(
                     userRef,
                     {
@@ -2387,13 +2335,7 @@ export const FirebaseService = {
                 return { success: true };
               } catch (err) {
                 console.warn('resendProfileEmailVerification error:', err?.code || err?.message || err);
-                if (err?.code === 'auth/too-many-requests') {
-                  return {
-                    success: false,
-                    message: 'Çok sık istek gönderildi. Lütfen 1-2 dakika bekleyip tekrar deneyin.',
-                  };
-                }
-                return { success: false, message: err?.message || 'Doğrulama e-postası gönderilemedi.' };
+                return { success: false, message: mailErrorText(err) };
               }
             },
 

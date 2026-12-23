@@ -5,13 +5,13 @@ import { getAuth, initializeAuth, getReactNativePersistence } from 'firebase/aut
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 export const firebaseConfig = {
-  apiKey: "AIzaSyBcLQJMCnenas37zSm8cQyUxJpbr7YClxw",
-  authDomain: "vocabsite-2a313.firebaseapp.com",
-  projectId: "vocabsite-2a313",
-  storageBucket: "vocabsite-2a313.firebasestorage.app",
-  messagingSenderId: "823304712611",
-  appId: "1:823304712611:web:693d49ee8343fc908a2a16",
-  measurementId: "G-KF1Y3G1Z6R"
+  apiKey: "AIzaSyBiXolVCSeIhNGP3fMDst_VqdQNvoV0ZCs",
+  authDomain: "linguaweb-16d32.firebaseapp.com",
+  projectId: "linguaweb-16d32",
+  storageBucket: "linguaweb-16d32.firebasestorage.app",
+  messagingSenderId: "487804717818",
+  appId: "1:487804717818:web:63c30d4af10dabf2eb5743",
+  measurementId: "G-MLEE8DY2SS"
 };
 
 // Initialize Firebase with persistent React Native AsyncStorage Auth

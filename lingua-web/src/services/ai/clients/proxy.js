@@ -162,9 +162,10 @@ export async function callGroqChatViaProxy({
           quotaExceeded: true,
           trialExhausted,
           ...(data?.practiceTrial ? { practiceTrial: data.practiceTrial } : {}),
+          // [web] The server's own text may tell people to buy Pro, which the web does not sell.
           detail:
-            data?.error ||
-            'Günlük yapay zeka kullanım limitinize ulaştınız. Yarın devam edebilir veya Lingua Pro’ya geçebilirsiniz.',
+            (!/\bpro\b/i.test(data?.error || '') && data?.error) ||
+            'Günlük yapay zeka kullanım limitinize ulaştınız. Yarın devam edebilirsiniz. Pro web’de yakında.',
         };
       }
       return {
@@ -260,9 +261,10 @@ export async function callGroqWhisperViaProxy({
           quotaExceeded: true,
           trialExhausted,
           ...(data?.practiceTrial ? { practiceTrial: data.practiceTrial } : {}),
+          // [web] The server's own text may tell people to buy Pro, which the web does not sell.
           detail:
-            data?.error ||
-            'Günlük sesli pratik limitinize ulaştınız. Lütfen yarın tekrar deneyin veya Pro’ya geçin.',
+            (!/\bpro\b/i.test(data?.error || '') && data?.error) ||
+            'Günlük sesli pratik limitinize ulaştınız. Lütfen yarın tekrar deneyin. Pro web’de yakında.',
         };
       }
       return { ok: false, detail: data?.error || data?.detail || `HTTP ${res.status}` };

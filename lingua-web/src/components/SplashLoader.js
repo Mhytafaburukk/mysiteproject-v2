@@ -4,10 +4,12 @@ import { Animated, Easing, Image, StyleSheet, Text, View, useWindowDimensions } 
 import { LinearGradient } from 'expo-linear-gradient';
 import { useTheme } from '../context/ThemeContext';
 import { startNativeClock, pingPongEase, periodicPulse, periodicSweep } from '../utils/smoothClock';
+import { useFullPage } from '../hooks/useWebLayout';
 
 const WAVE_HEIGHTS = [12, 22, 16, 26, 14];
 
 export default function SplashLoader({ ready, onFinish, durationMs = 1750, slowNetworkNotice = '' }) {
+  useFullPage(); // [web]
   const { width, height } = useWindowDimensions();
   const { theme } = useTheme();
   const isLight = Boolean(theme?.isLight);

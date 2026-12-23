@@ -708,7 +708,7 @@ export default function VideoCallScreen() {
         }
         setMicStatusMsg(
           res?.detail ||
-          'Günlük sesli pratik limitinize ulaştınız. Yarın devam edebilir veya Lingua Pro’ya geçebilirsiniz.'
+          'Günlük sesli pratik limitinize ulaştınız. Yarın devam edebilirsiniz. Pro web’de yakında.'
         );
         return;
       }

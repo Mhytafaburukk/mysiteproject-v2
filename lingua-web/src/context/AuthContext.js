@@ -1014,6 +1014,8 @@ export const AuthProvider = ({ children }) => {
           needsVerification: true,
           username: res.username || username.trim(),
           email: res.email || (email || '').trim().toLowerCase(),
+          emailSent: res.emailSent,
+          emailError: res.emailError,
         };
       }
       return await login(username, password);
@@ -1586,28 +1588,6 @@ export const AuthProvider = ({ children }) => {
     return null;
   };
 
-  // Client can NO LONGER write isPro to Firestore directly; only applies server-verified subscription payloads
-  const activatePro = async (plan = 'yearly', verifiedSub = null) => {
-    if (!user) return { success: false };
-    if (!verifiedSub || !verifiedSub.isPro) {
-      return {
-        success: false,
-        error: 'Abonelik yalnızca Google Play ve sunucu doğrulaması sonrası aktifleşir.',
-      };
-    }
-    return applyVerifiedSubscription({
-      ...verifiedSub,
-      proPlan: verifiedSub.proPlan || plan,
-    });
-  };
-
-  const cancelPro = async () => {
-    if (!user) return { success: false };
-    // Subscriptions are managed on Google Play and updated by RTDN webhook; refresh server state
-    await refreshSubscriptionStatus();
-    return { success: true };
-  };
-
   const toggleWeeklyReport = async (enabled) => {
     if (!user) return { success: false };
     const nextVal = Boolean(enabled);
@@ -1711,8 +1691,6 @@ export const AuthProvider = ({ children }) => {
         dismissAdminWarning,
         consumeMentorQuota,
         consumeFreeTalkQuota,
-        activatePro,
-        cancelPro,
         applyVerifiedSubscription,
         refreshSubscriptionStatus,
         toggleWeeklyReport,

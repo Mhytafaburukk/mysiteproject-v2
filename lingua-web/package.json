@@ -4,7 +4,7 @@
   "private": true,
   "main": "index.js",
   "scripts": {
-    "dev": "EXPO_NO_DOTENV=1 EXPO_PUBLIC_AI_PROXY_URL=https://linguaapp.onrender.com expo start --web",
+    "dev": "EXPO_NO_DOTENV=1 EXPO_PUBLIC_AI_PROXY_URL=https://linguaweb.onrender.com expo start --web",
     "build": "node scripts/build.js",
     "test": "node --test tests/*.test.mjs"
   },
