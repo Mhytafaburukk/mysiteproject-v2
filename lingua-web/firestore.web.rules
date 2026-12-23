@@ -1,0 +1,187 @@
+rules_version = '2';
+
+// Rules for the WEB project only (linguaweb-16d32). The mobile app has its own project and rules.
+// The Render server uses the Admin SDK, which bypasses this file.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- Helpers ----------
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    // A real account with a verified e-mail. Firebase's public API lets anyone create an
+    // unverified account, so a session alone opens nothing.
+    function member() {
+      return signedIn()
+        && request.auth.token.firebase.sign_in_provider != 'anonymous'
+        && request.auth.token.get('email_verified', false) == true;
+    }
+
+    // The profile called `name` belongs to the caller (costs one document read).
+    function isMyName(name) {
+      return get(/databases/$(database)/documents/users/$(name)).data.firebaseUid == request.auth.uid;
+    }
+
+    function aiNames() {
+      return ['English_Mentor', 'English_AI', 'Sarah_Tutor', 'David_Tutor'];
+    }
+
+    // ---------- users/{username} ----------
+
+    // Everything the web app may change on an existing profile. Any other field is refused:
+    // isPro, proPlan, proExpiresAt, subscription*, isAdmin, role, isVerified, isAI,
+    // contentHidden, reportCount, streakFreezesLeft, username, firebaseUid, uid, password, and
+    // every e-mail field: other members can read profiles, so addresses live in users_private.
+    function editableProfileFields() {
+      return [
+        'profilePic', 'bio', 'nativeLang', 'learningLang',
+        'isOnline', 'lastActiveAt',
+        'knownWords', 'masteredWords', 'masteredWordDetails', 'dismissedLearnedWords', 'favorites',
+        'streak', 'lastStreakDate', 'todayStreakActivities',
+        'weeklyReportEnabled', 'showInCommunity', 'aiConsentEnabled',
+        'practiceTrialUsed', 'adminWarning'
+      ];
+    }
+
+    // The free trial counter can only go up.
+    function validTrialCount() {
+      let used = request.resource.data.get('practiceTrialUsed', 0);
+      return used is int && used <= 4 && used >= resource.data.get('practiceTrialUsed', 0);
+    }
+
+    // A moderator's warning can be acknowledged, not rewritten or invented.
+    function validWarning() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return !changed.hasAny(['adminWarning'])
+        || request.resource.data.adminWarning.diff(resource.data.adminWarning).affectedKeys()
+             .hasOnly(['acknowledged', 'acknowledgedAt']);
+    }
+
+    match /users/{username} {
+      allow get, list: if member();
+
+      // The server creates profiles after the e-mail is verified, and deletes them.
+      allow create, delete: if false;
+
+      allow update: if member()
+        && resource.data.firebaseUid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(editableProfileFields())
+        && validTrialCount()
+        && validWarning();
+    }
+
+    // ---------- users_private/{uid}: e-mail address, readable by its owner only ----------
+
+    match /users_private/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow list, write: if false;
+    }
+
+    // ---------- messages/{messageId} ----------
+
+    function validMessage() {
+      let d = request.resource.data;
+      return d.keys().hasAll(['pairId', 'sender', 'receiver', 'senderId', 'receiverId', 'content', 'createdAt'])
+        && d.keys().hasOnly([
+          'pairId', 'sender', 'receiver', 'senderId', 'receiverId', 'senderPic', 'messageType',
+          'content', 'mediaData', 'audioDurationSec', 'createdAt', 'roleplayData'
+        ])
+        && d.sender is string && d.receiver is string && d.sender != d.receiver
+        && d.senderId is string && d.receiverId is string
+        && (d.pairId == d.sender + '___' + d.receiver || d.pairId == d.receiver + '___' + d.sender)
+        && d.content is string
+        && d.get('mediaData', '') is string
+        && d.get('messageType', 'text') in ['text', 'image', 'audio'];
+    }
+
+    // The sender name must be the caller's own profile, so nobody can write as someone else.
+    function sentByMe() {
+      let d = request.resource.data;
+      return d.senderId == request.auth.uid && isMyName(d.sender);
+    }
+
+    // The app stores the AI tutor's answer in the caller's own conversation.
+    function aiReplyToMe() {
+      let d = request.resource.data;
+      return d.sender in aiNames()
+        && d.senderId != request.auth.uid
+        && d.receiverId == request.auth.uid
+        && isMyName(d.receiver);
+    }
+
+    match /messages/{messageId} {
+      // Queries must filter on senderId or receiverId == the caller's uid.
+      allow read, delete: if member()
+        && (resource.data.senderId == request.auth.uid || resource.data.receiverId == request.auth.uid);
+      allow create: if member() && validMessage() && (sentByMe() || aiReplyToMe());
+      allow update: if false;
+    }
+
+    // ---------- blocks/{blockerUid__target} ----------
+
+    match /blocks/{blockId} {
+      allow read, delete: if member() && resource.data.blockerUid == request.auth.uid;
+      allow create: if member() && validBlock();
+      allow update: if member() && resource.data.blockerUid == request.auth.uid && validBlock();
+
+      function validBlock() {
+        let d = request.resource.data;
+        return d.keys().hasOnly(['blockerUid', 'blockedUid', 'blockedUsername', 'createdAt'])
+          && d.blockerUid == request.auth.uid
+          && blockId.matches(request.auth.uid + '__.+');
+      }
+    }
+
+    // ---------- reports/{reporterUid__reportedUid} ----------
+
+    match /reports/{reportId} {
+      allow create: if member() && validReport();
+      allow read, update, delete: if false;
+
+      function validReport() {
+        let d = request.resource.data;
+        return d.keys().hasOnly([
+            'reporterUid', 'reportedUid', 'reportedUsername', 'chatId', 'messageId', 'reason',
+            'note', 'status', 'createdAt', 'reviewedAt', 'action'
+          ])
+          && d.reporterUid == request.auth.uid
+          && d.reportedUid is string && d.reportedUid.size() > 0
+          && d.reportedUid != request.auth.uid
+          && reportId == request.auth.uid + '__' + d.reportedUid
+          && d.reason in ['spam', 'harassment', 'hate_speech', 'sexual_content', 'scam',
+                          'impersonation', 'inappropriate', 'other']
+          && d.status == 'open'
+          && d.reviewedAt == null
+          && d.action == null
+          && d.get('note', '') is string && d.get('note', '').size() <= 500;
+      }
+    }
+
+    // ---------- fsrs_decks/{uid} ----------
+
+    match /fsrs_decks/{uid} {
+      allow get: if member() && request.auth.uid == uid;
+      allow create, update: if member()
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['uid', 'cards', 'updatedAt'])
+        && request.resource.data.uid == uid
+        && request.resource.data.cards is list
+        && request.resource.data.cards.size() <= 600;
+    }
+
+    // ---------- subscriptions/{uid}: written by the server only ----------
+
+    match /subscriptions/{uid} {
+      allow get: if member() && request.auth.uid == uid;
+      allow write: if false;
+    }
+
+    // Everything else (usernames, email_challenges, signup_grants, rate_limits,
+    // ai_usage, ai_trials, moderation, announcements, ...) is server-only.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

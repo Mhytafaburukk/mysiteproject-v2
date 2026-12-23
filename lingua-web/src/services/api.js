@@ -10,6 +10,7 @@ import { getAiProxyConfig } from './ai/clients/proxy';
 import { Platform } from 'react-native';
 import { auth } from './firebase';
 import { webLogin } from './webAuth';
+import { getMyEmail, sendVerification, verifyAccountCode } from './accountApi';
 
 const IS_WEB = Platform.OS === 'web';
 
@@ -54,71 +55,7 @@ export const Api = {
   },
 
   // --- AUTHENTICATION ---
-  async login(username, password) {
-    if (IS_WEB) return webLogin(username, password); // [web] no local fallback session
-    // 1. Try Firebase Cloud first (preserving verification & password errors)
-    try {
-      const fbRes = await FirebaseService.login(username, password);
-      if (fbRes && (fbRes.success || fbRes.needsVerification || !fbRes.offline)) {
-        return fbRes;
-      }
-    } catch (e) {
-      console.warn("Firebase login fallback:", e);
-    }
-
-    // 2. Try Node.js server
-    const res = await this.request('/login', {
-      method: 'POST',
-      body: JSON.stringify({ username, password })
-    });
-
-    if (!res._offline) return res;
-
-    // 3. Local fallback
-    if (username && password) {
-      await Storage.set(Storage.KEYS.AUTH_USER, username.trim());
-      return { success: true, username: username.trim() };
-    }
-    return { success: false, message: 'Geçersiz kullanıcı adı veya şifre' };
-  },
-
-  async register(username, password, email) {
-    // 1. Save to Firebase Auth & Firestore
-    try {
-      const fbRes = await FirebaseService.register(username, password, email);
-      return fbRes;
-    } catch (e) {
-      console.warn("Firebase register fallback:", e);
-    }
-    if (IS_WEB) return { success: false, message: 'Kayıt tamamlanamadı. Lütfen tekrar deneyin.' }; // [web]
-
-    // 2. Try Node.js server
-    const res = await this.request('/register', {
-      method: 'POST',
-      body: JSON.stringify({ username, password, email })
-    });
-
-    if (!res._offline) return res;
-
-    await Storage.set(Storage.KEYS.AUTH_USER, username.trim());
-    return { success: true, message: 'Kayıt başarılı (Offline mod)' };
-  },
-
-  async checkEmailVerification(username, email, password) {
-    try {
-      return await FirebaseService.checkEmailVerification(username, email, password);
-    } catch (e) {
-      return { success: false, verified: false, message: e?.message };
-    }
-  },
-
-  async resendVerificationEmail(email, password) {
-    try {
-      return await FirebaseService.resendVerificationEmail(email, password);
-    } catch (e) {
-      return { success: false, message: e?.message };
-    }
-  },
+  login: (username, password) => webLogin(username, password), // [web] no local fallback session
 
   // --- USER INFO ---
   async getUserInfo(username) {
@@ -180,23 +117,15 @@ export const Api = {
     return { success: true };
   },
 
-  async updateEmail(username, newEmail) {
-    const cleanUser = (username || '').trim();
-    const cleanEmail = (newEmail || '').trim().toLowerCase();
-    try {
-      return await FirebaseService.updateEmail(cleanUser, cleanEmail);
-    } catch (e) {
-      return { success: false, message: e?.message || 'E-posta güncellenemedi.' };
-    }
+  // [web] The server keeps the address in a document only its owner can read.
+  async updateEmail(newEmail) {
+    const res = await sendVerification(newEmail);
+    return { ...res, emailVerified: Boolean(res.alreadyVerified), verificationSent: Boolean(res.sent) };
   },
 
-  async verifyProfileEmail(username, otpCode = '') {
-    try {
-      return await FirebaseService.verifyProfileEmail(username, otpCode);
-    } catch (e) {
-      return { success: false, verified: false, message: e?.message };
-    }
-  },
+  verifyProfileEmail: (otpCode = '') => verifyAccountCode(otpCode),
+  resendProfileEmailVerification: () => sendVerification(''),
+  getMyEmail,
 
   async acknowledgeAdminWarning(username, warnId = '') {
     return await FirebaseService.acknowledgeAdminWarning(username, warnId);
@@ -224,14 +153,6 @@ export const Api = {
       return { ok: true, items: Array.isArray(data?.items) ? data.items : [] };
     } catch (_) {
       return { ok: false, items: [] };
-    }
-  },
-
-  async resendProfileEmailVerification(username) {
-    try {
-      return await FirebaseService.resendProfileEmailVerification(username);
-    } catch (e) {
-      return { success: false, message: e?.message };
     }
   },
 
@@ -271,9 +192,8 @@ export const Api = {
     const clean = (username || '').trim();
     if (!clean) return { success: false };
 
-    try {
-      await FirebaseService.deleteAccount(clean);
-    } catch (_) { }
+    const deleted = await FirebaseService.deleteAccount(clean); // [web] never report success for a failed deletion
+    if (!deleted.success) return deleted;
 
     try {
       await this.request('/delete-account', {

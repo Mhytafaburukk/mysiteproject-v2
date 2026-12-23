@@ -36,25 +36,37 @@ const deny = (n, p) => check('deny', n, p);
 
 await fetch(`http://${HOST}/emulator/v1/projects/${P}/databases/(default)/documents`, { method: 'DELETE' });
 const A = as('A'); const B = as('B'); const Z = as('Z'); const N = as('N', { email_verified: false }); const guest = as('G', { provider: 'anonymous' });
-const profile = (name, u) => ({ username: name, email: u.email, emailVerified: false, firebaseUid: u.uid, uid: `uid_${name.toLowerCase()}`, knownWords: 0, profilePic: null, bio: '', isAI: false, isVerified: false, showInCommunity: true, practiceTrialUsed: 0, nativeLang: 'tr', learningLang: 'en', followers: ['English_Mentor'], following: ['English_Mentor'], favorites: [], createdAt: 'now' });
+const profile = (name, u) => ({ username: name, firebaseUid: u.uid, uid: `uid_${name.toLowerCase()}`, knownWords: 0, profilePic: null, bio: '', isAI: false, isVerified: false, showInCommunity: true, practiceTrialUsed: 0, nativeLang: 'tr', learningLang: 'en', followers: ['English_Mentor'], following: ['English_Mentor'], favorites: [], createdAt: 'now' });
 const msg = (over = {}) => ({ pairId: 'Ali___Bea', sender: 'Ali', receiver: 'Bea', senderId: 'A', receiverId: 'B', senderPic: null, messageType: 'text', content: 'x', createdAt: 'now', ...over });
 
-console.log('Sign-up');
+console.log('Profiles are created by the server only');
 await deny('no session: read a profile', get(null, '/users/New'));
 await deny('no session: search by e-mail', find(null, 'users', { email: 'n@x.co' }));
-await deny('no session: create profile', set(null, '/users/New', profile('New', N)));
-await allow('is the username free', get(N, '/users/New'));
-for (const [k, v] of Object.entries({ isPro: true, isAdmin: true, role: 'admin', isVerified: true, isAI: true, emailVerified: true, email: 'victim@x.co', firebaseUid: 'A', practiceTrialUsed: -5, followers: ['A1', 'A2'], password: 'p' })) {
-  await deny(`new profile with ${k}=${JSON.stringify(v)}`, set(N, '/users/New', { ...profile('New', N), [k]: v }));
-}
-await deny('reserved AI name', set(N, '/users/english_mentor', profile('english_mentor', N)));
-await deny('guest session creates profile', set(guest, '/users/Gue', profile('Gue', guest)));
-await allow('own new profile', set(N, '/users/New', profile('New', N)));
-for (const [n, u] of [['Ali', A], ['Bea', B], ['Zed', Z]]) await allow(`profile ${n}`, set(u, `/users/${n}`, profile(n, u)));
-await deny('take an existing username', set(Z, '/users/Ali', profile('Ali', Z)));
+await deny('unverified account creates a profile', set(N, '/users/New', profile('New', N)));
+await deny('verified account creates a profile', set(A, '/users/Ali', profile('Ali', A)));
+await deny('guest session creates a profile', set(guest, '/users/Gue', profile('Gue', guest)));
+for (const [n, u] of [['Ali', A], ['Bea', B], ['Zed', Z], ['New', N]]) await set('admin', `/users/${n}`, profile(n, u));
+await deny('take over an existing profile', set(Z, '/users/Ali', profile('Ali', Z)));
+await deny('delete own profile directly', del(A, '/users/Ali'));
+
+console.log('Private e-mail');
+await set('admin', '/users_private/A', { uid: 'A', email: 'a@x.co' });
+await allow('own e-mail', get(A, '/users_private/A'));
+await deny('e-mail of someone else', get(Z, '/users_private/A'));
+await deny('list of e-mails', find(A, 'users_private'));
+await deny('search an e-mail', find(Z, 'users_private', { email: 'a@x.co' }));
+await deny('change own e-mail document', set(A, '/users_private/A', { email: 'z@x.co' }));
+await deny('no session reads an e-mail', get(null, '/users_private/A'));
+
+console.log('Unverified account');
+await deny('reads a profile', get(N, '/users/Ali'));
+await deny('lists members', find(N, 'users'));
+await deny('edits its profile', set(N, '/users/New', { bio: 'x' }));
+await deny('sends a message', set(N, '/messages/x', { pairId: 'Ali___New', sender: 'New', receiver: 'Ali', senderId: 'N', receiverId: 'A', content: 'x', createdAt: 'n' }));
 
 console.log('Login and community');
-await allow('username lookup with a guest session', get(guest, '/users/Ali'));
+await deny('guest reads a profile', get(guest, '/users/Ali'));
+await allow('member reads a profile', get(B, '/users/Ali'));
 await deny('guest lists users', find(guest, 'users'));
 await deny('guest reads messages', find(guest, 'messages', { receiverId: 'G' }));
 await allow('profile by own uid', find(A, 'users', { firebaseUid: 'A' }));
@@ -70,10 +82,9 @@ for (const [k, v] of Object.entries({ isPro: true, isPremium: true, subscription
 }
 await deny('edit someone else', set(Z, '/users/Ali', { bio: 'hacked' }));
 await deny('delete someone else', del(Z, '/users/Ali'));
-await allow('verified flag with verified e-mail', set(A, '/users/Ali', { emailVerified: true }));
-await deny('verified flag without verified e-mail', set(N, '/users/New', { emailVerified: true }));
-await deny('change e-mail but stay verified', set(A, '/users/Ali', { email: 'other@x.co' }));
-await allow('change e-mail and become unverified', set(A, '/users/Ali', { email: 'other@x.co', pendingEmail: 'other@x.co', previousEmail: 'a@x.co', firebaseAuthEmail: 'a@x.co', firebaseUid: 'A', emailVerified: false, pendingEmailRequestedAt: 1 }));
+for (const [k, v] of Object.entries({ email: 'a@x.co', emailVerified: true, pendingEmail: 'x@x.co', previousEmail: 'x@x.co', firebaseAuthEmail: 'x@x.co' })) {
+  await deny(`e-mail field in the readable profile: ${k}`, set(A, '/users/Ali', { [k]: v }));
+}
 await allow('trial counter up', set(A, '/users/Ali', { practiceTrialUsed: 2 }));
 await deny('trial counter down', set(A, '/users/Ali', { practiceTrialUsed: 0 }));
 await deny('invent admin warning', set(A, '/users/Ali', { adminWarning: { id: 'w' } }));
@@ -122,7 +133,7 @@ await deny('another deck', get(Z, '/fsrs_decks/A'));
 await allow('own subscription', get(A, '/subscriptions/A'));
 await deny('another subscription', get(Z, '/subscriptions/A'));
 await deny('give myself a subscription', set(A, '/subscriptions/A', { isPro: true }));
-for (const c of ['moderation', 'ai_trials', 'email_challenges', 'announcements', 'admins', 'voice_consents', 'rtdn_events']) {
+for (const c of ['moderation', 'ai_trials', 'email_challenges', 'signup_grants', 'usernames', 'rate_limits', 'ai_usage', 'announcements', 'admins', 'voice_consents', 'rtdn_events']) {
   await deny(`${c}: read`, get(A, `/${c}/A`));
   await deny(`${c}: write`, set(A, `/${c}/A`, { a: 1 }));
 }

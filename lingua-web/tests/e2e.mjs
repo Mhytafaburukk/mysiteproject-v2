@@ -36,7 +36,7 @@ const user = (username, extra) => ({
   nativeLang: 'tr', learningLang: 'en', bio: 'Merhaba', showInCommunity: true, followers: [], following: [], ...extra,
 });
 const users = {
-  [ME]: user(ME, { firebaseUid: 'fb_me', email: 'web@test.dev', emailVerified: true }),
+  [ME]: user(ME, { firebaseUid: 'fb_me' }),
   [PEER]: user(PEER, { firebaseUid: 'fb_peer', nativeLang: 'en', learningLang: 'tr' }),
   ProUser: user('ProUser', { firebaseUid: 'fb_pro', isPro: true, nativeLang: 'en', learningLang: 'tr' }),
 };
@@ -62,42 +62,37 @@ const b64u = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
 // With FIRESTORE_EMULATOR=host:port, Firestore traffic goes to the emulator, which enforces firestore.web.rules.
 const emulator = process.env.FIRESTORE_EMULATOR || '';
 const accounts = []; // { uid, email, password, verified }
-const mail = { error: '', requests: [] }; // error: what Firebase answers to the next e-mail requests
+const mails = []; // what the real server handed to (fake) Brevo
+let api = null; // the real lingua-server, used together with the emulator
 const accountToken = (a) => {
   const iat = Math.floor(Date.now() / 1000);
-  const claims = { iss: 'https://securetoken.google.com/linguaweb-16d32', aud: 'linguaweb-16d32', sub: a.uid, user_id: a.uid, auth_time: iat, iat, exp: iat + 3600, firebase: { identities: {}, sign_in_provider: a.email ? 'password' : 'anonymous' } };
+  const claims = { iss: 'https://securetoken.google.com/linguaweb-16d32', aud: 'linguaweb-16d32', sub: a.uid, user_id: a.uid, session: a.sessions || 0, auth_time: iat, iat, exp: iat + 3600, firebase: { identities: {}, sign_in_provider: a.email ? 'password' : 'anonymous' } };
   if (a.email) Object.assign(claims, { email: a.email, email_verified: a.verified });
   return `${b64u({ alg: 'none', typ: 'JWT' })}.${b64u(claims)}.`;
 };
 const uidOf = (jwt) => JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url')).sub;
 function authBackend(u, json, body) {
-  const session = (a) => [200, { idToken: accountToken(a), refreshToken: a.uid, localId: a.uid, email: a.email, expiresIn: '3600' }];
+  const refresh = (a) => `${a.uid}#${a.sessions || 0}`; // changes when the server changes the e-mail
+  const session = (a) => [200, { idToken: accountToken(a), refreshToken: refresh(a), localId: a.uid, email: a.email, expiresIn: '3600' }];
   if (u.host === 'securetoken.googleapis.com') {
-    const a = accounts.find((x) => x.uid === new URLSearchParams(body).get('refresh_token'));
-    return a ? [200, { id_token: accountToken(a), access_token: accountToken(a), refresh_token: a.uid, expires_in: '3600', user_id: a.uid }] : [400, { error: { message: 'INVALID_REFRESH_TOKEN' } }];
+    const a = accounts.find((x) => refresh(x) === new URLSearchParams(body).get('refresh_token'));
+    return a ? [200, { id_token: accountToken(a), access_token: accountToken(a), refresh_token: refresh(a), expires_in: '3600', user_id: a.uid }] : [400, { error: { message: 'TOKEN_EXPIRED' } }];
   }
   const action = u.pathname.split(':')[1];
-  if (action === 'signUp') {
-    if (json.email && accounts.some((a) => a.email === json.email)) return [400, { error: { message: 'EMAIL_EXISTS' } }];
-    accounts.push({ uid: `fbuid${Date.now()}${accounts.length}`, email: json.email || '', password: json.password, verified: false });
-    return session(accounts.at(-1));
-  }
   if (action === 'signInWithPassword') {
     const a = accounts.find((x) => x.email === json.email && x.password === json.password);
     return a ? session(a) : [400, { error: { message: 'INVALID_LOGIN_CREDENTIALS' } }];
   }
+  if (action === 'signInWithCustomToken') return session(accounts.find((x) => `custom:${x.uid}` === json.token));
+  const claims = json?.idToken && JSON.parse(Buffer.from(json.idToken.split('.')[1], 'base64url'));
+  if (claims && claims.session !== (accounts.find((a) => a.uid === claims.sub)?.sessions || 0)) return [400, { error: { message: 'TOKEN_EXPIRED' } }];
   const at = json?.idToken ? accounts.findIndex((a) => a.uid === uidOf(json.idToken)) : -1;
   if (action === 'lookup' && at >= 0) return [200, { users: [{ localId: accounts[at].uid, email: accounts[at].email, emailVerified: accounts[at].verified }] }];
-  if (action === 'delete' && at >= 0) { accounts.splice(at, 1); return [200, {}]; }
-  if (action === 'sendOobCode') {
-    mail.requests.push({ ...json, account: accounts[at]?.email });
-    return mail.error ? [400, { error: { message: mail.error } }] : [200, { email: accounts[at]?.email }];
-  }
   return [400, { error: { message: 'OPERATION_NOT_ALLOWED' } }];
 }
 const token = () => {
   const iat = Math.floor(Date.now() / 1000);
-  return `${b64u({ alg: 'RS256' })}.${b64u({ sub: 'fb_me', user_id: 'fb_me', email: 'web@test.dev', iat, exp: iat + 3600 })}.x`;
+  return `${b64u({ alg: 'RS256' })}.${b64u({ sub: 'fb_me', user_id: 'fb_me', email: 'web@test.dev', email_verified: true, iat, exp: iat + 3600 })}.x`;
 };
 
 function backend(method, url, body, headers = {}) {
@@ -145,13 +140,11 @@ function backend(method, url, body, headers = {}) {
   }
   if (u.host === 'linguaweb.onrender.com') {
     if (u.pathname === '/api/ai/groq/chat') return [200, { ok: true, content: reply, text: reply, choices: [{ message: { content: reply } }] }];
-    if (emulator && u.pathname === '/api/community/users') return [503, { ok: false }]; // use the Firestore path
+    if (u.pathname === '/api/auth/login-email') return json.username === ME && json.password === PASSWORD ? [200, { ok: true, email: 'web@test.dev' }] : [401, { ok: false, error: 'Kullanıcı adı/e-posta veya şifre hatalı.' }];
     if (u.pathname === '/api/community/users') return [200, { ok: true, users: Object.values(users) }];
     if (u.pathname === '/api/dm/signal') return [200, { ok: true, pairTs: 0, userTs: 0, serverNow: Date.now() }];
     if (u.pathname === '/api/ai/groq/whisper') return [200, { ok: true, text: 'hello there', language: 'english' }];
     if (u.pathname === '/api/ai/trial-status') return [200, { ok: true, used: 0, limit: 4, exhausted: false }];
-    // Same answer as the live server, which has no mail service.
-    if (u.pathname === '/api/auth/send-verification') return [200, { ok: false, fallbackRequired: true, code: 'CUSTOM_EMAIL_NOT_CONFIGURED' }];
     if (u.pathname === '/health') return [200, { ok: true }];
     return [404, { ok: false }];
   }
@@ -175,6 +168,14 @@ const server = http.createServer((req, res) => {
 }).listen(0, '127.0.0.1');
 await new Promise((r) => server.once('listening', r));
 const origin = `http://localhost:${server.address().port}`;
+if (emulator) {
+  process.env.FIRESTORE_EMULATOR_HOST = emulator;
+  process.env.TEST_PROJECT = 'linguaweb-16d32';
+  for (const k of ['log', 'warn']) { const print = console[k]; console[k] = (...a) => { if (!String(a[0]).startsWith('{"ts"')) print(...a); }; } // server log
+  const { clearDatabase, startServer } = require('../../lingua-server/test/helpers.js');
+  await clearDatabase();
+  api = await startServer({ env: { WEB_APP_URL: `${origin}/app/` }, accounts, mails });
+}
 
 /* ---------- Chrome over CDP ---------- */
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'lingua-chrome-'));
@@ -224,6 +225,10 @@ ws.addEventListener('message', async ({ data }) => {
     if (emulator && request.url.startsWith('https://firestore.googleapis.com/')) {
       calls.push({ method: request.method, host: 'firestore.googleapis.com', path: decodeURIComponent(new URL(request.url).pathname), body });
       return send('Fetch.continueRequest', { requestId, url: request.url.replace('https://firestore.googleapis.com', `http://${emulator}`) }).catch(() => {});
+    }
+    if (api && request.url.startsWith('https://linguaweb.onrender.com/')) {
+      calls.push({ method: request.method, host: 'linguaweb.onrender.com', path: new URL(request.url).pathname, body });
+      return send('Fetch.continueRequest', { requestId, url: request.url.replace('https://linguaweb.onrender.com', api.url) }).catch(() => {});
     }
     const reply = backend(request.method, request.url, body, request.headers);
     if (!reply) { external.add(new URL(request.url).host); return send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }).catch(() => {}); }
@@ -275,7 +280,7 @@ const step = (name) => console.log(name);
 let failed = false;
 try {
   await import(`./${process.argv[3] || 'e2e.steps.mjs'}`).then((m) => m.default({
-    accounts, emulator, mail,
+    accounts, api, emulator, mails,
     ME, PEER, PAIR, PASSWORD, users, messages, calls, errors, external, missing, mobile, origin, sleep,
     setQuota: (v) => { quotaExhausted = v; }, send, size, js, shot, until, has, click, clickAt, byText, type, open, ok, step,
   }));
@@ -288,7 +293,7 @@ try {
   if (external.size) console.log('Blocked external hosts:', [...external]);
   if (missing.length) console.log('404s:', [...new Set(missing)]);
   console.log('Screenshots:', shots);
-  ws.close(); chrome.kill(); server.close();
+  ws.close(); chrome.kill(); server.close(); api?.close();
   await sleep(300);
   fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
 }

@@ -10,7 +10,7 @@ export default async function run(t) {
   await sleep(3200);
   const box = (sel) => js(`(() => { const r = (${sel}).getBoundingClientRect(); return { left: r.left, right: r.right, width: r.width, top: r.top, bottom: r.bottom }; })()`);
   const title = `[...document.querySelectorAll('div')].filter((e) => e.children.length === 0 && e.textContent === 'Lingua').at(-1)`;
-  const card = `document.querySelector('input[type=password]').parentElement.parentElement`;
+  const card = `(document.querySelector('input[type=password]')?.parentElement || document.querySelector('input').parentElement.parentElement).parentElement`;
   for (const mode of ['login', 'signup']) {
     step(mode);
     if (mode === 'signup') await clickAt(`[...document.querySelectorAll('div')].filter((e) => e.children.length === 0 && /^(Kayıt Ol|Kaydol)$/i.test(e.textContent.trim())).at(-1)`, 'sign-up tab');

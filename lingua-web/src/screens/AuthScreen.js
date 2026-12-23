@@ -22,11 +22,13 @@ import { useNav } from '../context/NavigationContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
 import LinguaMascot from '../components/LinguaMascot';
+import SignupSteps from '../components/SignupSteps';
+import { peekMailLink } from '../../web/lib/mailLink';
 import { startNativeClock, pingPongEase, periodicPulse } from '../utils/smoothClock';
 import { useFullPage, useIsDesktop } from '../hooks/useWebLayout';
 
 export default function AuthScreen() {
-  const { login, register, checkEmailVerification, resendVerificationEmail } = useAuth();
+  const { login } = useAuth();
   const { resetTo } = useNav();
   const { t } = useLanguage();
   const { getPageTheme } = useTheme();
@@ -44,21 +46,12 @@ export default function AuthScreen() {
   const theme = getPageTheme('Auth');
   useFullPage(); // [web]
   const isDesktop = useIsDesktop(); // [web] two columns from 900px
-  const [isRegister, setIsRegister] = useState(false);
+  const [isRegister, setIsRegister] = useState(() => Boolean(peekMailLink('signup')));
   const [username, setUsername] = useState('');
-  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [pendingVerify, setPendingVerify] = useState(null);
-  const [resendCooldown, setResendCooldown] = useState(0);
-
-  useEffect(() => {
-    if (resendCooldown <= 0) return;
-    const timer = setTimeout(() => setResendCooldown((c) => Math.max(0, c - 1)), 1000);
-    return () => clearTimeout(timer);
-  }, [resendCooldown]);
 
   const heroAnim = useRef(new Animated.Value(0)).current;
   const cardAnim = useRef(new Animated.Value(0)).current;
@@ -95,110 +88,23 @@ export default function AuthScreen() {
   const rippleOpacity = periodicPulse(ambientClock, 0, 0.72, (p, active) => (!active ? 0 : 0.45 * (1 - p)));
   const glowOpacity = pingPongEase(ambientClock, { min: 0.16, max: 0.34, freq: 1 });
 
+  const signIn = async (identifier, pass) => {
+    const res = await login(identifier, pass);
+    if (res.success) goHome();
+    else if (res.needsVerification) setPendingVerify({ email: res.email, password: pass });
+    else Alert.alert('Lingua', res.message || 'Login failed.');
+  };
+
   const handleSubmit = async () => {
-    const trimmedUser = username.trim();
-    const trimmedEmail = email.trim().toLowerCase();
-    if (!trimmedUser || !password || (isRegister && !trimmedEmail)) {
+    if (!username.trim() || !password) {
       Alert.alert('Lingua', t('missingFieldsError'));
       return;
     }
-
-    if (isRegister && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
-      Alert.alert('Lingua', t('invalidEmailMsg'));
-      return;
-    }
-
-    if (isRegister && password.length < 6) {
-      Alert.alert('Lingua', t('passwordMinLenError'));
-      return;
-    }
-
-    if (isRegister && password !== confirmPassword) {
-      Alert.alert('Lingua', t('passwordMismatchError'));
-      return;
-    }
-
     setLoading(true);
     try {
-      if (isRegister) {
-        const res = await register(trimmedUser, password, trimmedEmail);
-        if (res.success && res.needsVerification) {
-          setPendingVerify({
-            username: res.username || trimmedUser,
-            email: res.email || trimmedEmail,
-            password,
-            mail: res.emailSent ? 'sent' : 'failed', // [web]
-            mailError: res.emailError || '',
-          });
-          setResendCooldown(res.emailSent ? 30 : 0);
-        } else if (res.success) {
-          goHome();
-        } else {
-          Alert.alert('Lingua', res.message || 'Registration failed.');
-        }
-      } else {
-        const res = await login(trimmedUser, password);
-        if (res.success) {
-          goHome();
-        } else if (res.needsVerification) {
-          setPendingVerify({
-            username: res.username || trimmedUser,
-            email: res.email || (trimmedUser.includes('@') ? trimmedUser : ''),
-            password,
-          });
-        } else {
-          Alert.alert('Lingua', res.message || 'Login failed.');
-        }
-      }
+      await signIn(username.trim(), password);
     } catch (e) {
       Alert.alert('Lingua', e.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleCheckVerified = async () => {
-    if (!pendingVerify) return;
-    setLoading(true);
-    try {
-      const check = await checkEmailVerification(
-        pendingVerify.username,
-        pendingVerify.email,
-        pendingVerify.password
-      );
-      if (check?.verified) {
-        const res = await login(pendingVerify.username, pendingVerify.password);
-        if (res.success) {
-          setPendingVerify(null);
-          goHome();
-        } else {
-          Alert.alert('Lingua', res.message || t('verifyEmailNotYet'));
-          setPendingVerify(null);
-        }
-      } else {
-        Alert.alert(t('verifyEmailTitle'), check?.message || t('verifyEmailNotYet'));
-      }
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleResendVerification = async () => {
-    if (!pendingVerify || resendCooldown > 0) return;
-    setLoading(true);
-    try {
-      const res = await resendVerificationEmail(pendingVerify.email, pendingVerify.password);
-      if (res?.alreadyVerified) {
-        Alert.alert(t('verifyEmailTitle'), t('emailVerifiedSuccessMsg'));
-      } else if (res?.success) {
-        setPendingVerify((prev) => prev && { ...prev, mail: 'sent', mailError: '' });
-        setResendCooldown(45);
-        Alert.alert(t('verifyEmailTitle'), t('verifyEmailResent'));
-      } else {
-        const mailError = res?.message || t('verifyEmailFailedDesc').replace('{email}', pendingVerify.email);
-        setPendingVerify((prev) => prev && { ...prev, mail: 'failed', mailError });
-        Alert.alert('Lingua', mailError);
-      }
     } finally {
       setLoading(false);
     }
@@ -283,56 +189,19 @@ export default function AuthScreen() {
             ]}
           >
           {pendingVerify ? (
-            <View style={styles.verifyCardWrap}>
-              <View style={styles.verifyIconBadge}>
-                <Ionicons name="mail-unread-outline" size={30} color="#38bdf8" />
-              </View>
-              <Text style={styles.verifyTitle}>{t('verifyEmailTitle')}</Text>
-              <Text style={styles.verifyDesc}>
-                {t({ sent: 'verifyEmailDesc', failed: 'verifyEmailFailedDesc' }[pendingVerify.mail] || 'verifyEmailPendingDesc')
-                  .replace('{email}', pendingVerify.email || pendingVerify.username)}
-              </Text>
-              {!!pendingVerify.mailError && (
-                <Text style={styles.verifyError} accessibilityRole="alert">{pendingVerify.mailError}</Text>
-              )}
-
-              <TouchableOpacity
-                style={[styles.submitBtn, { width: '100%', marginTop: 14 }]}
-                onPress={handleCheckVerified}
-                disabled={loading}
-                activeOpacity={0.85}
-              >
-                {loading ? (
-                  <ActivityIndicator color="#ffffff" />
-                ) : (
-                  <LinearGradient
-                    colors={['#4f46e5', '#3b82f6']}
-                    style={styles.btnGradient}
-                    start={{ x: 0, y: 0 }}
-                    end={{ x: 1, y: 0 }}
-                  >
-                    <Text style={styles.submitText}>{t('verifyEmailCheckBtn')}</Text>
-                  </LinearGradient>
-                )}
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={[styles.verifySecondaryBtn, resendCooldown > 0 && { opacity: 0.5 }]}
-                onPress={handleResendVerification}
-                disabled={loading || resendCooldown > 0}
-              >
-                <Text style={styles.verifySecondaryText}>
-                  {t('verifyEmailResendBtn')}{resendCooldown > 0 ? ` (${resendCooldown}s)` : ''}
-                </Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={styles.verifyBackBtn}
-                onPress={() => setPendingVerify(null)}
-              >
-                <Text style={styles.verifyBackText}>{t('verifyEmailBackBtn')}</Text>
-              </TouchableOpacity>
-            </View>
+            <SignupSteps
+              key="account"
+              mode="account"
+              email={pendingVerify.email}
+              theme={theme}
+              styles={styles}
+              onDone={async () => {
+                const { email, password: pass } = pendingVerify;
+                setPendingVerify(null);
+                await signIn(email, pass);
+              }}
+              onBack={() => setPendingVerify(null)}
+            />
           ) : (
             <>
               {/* Tabs */}
@@ -351,6 +220,10 @@ export default function AuthScreen() {
                 </TouchableOpacity>
               </View>
 
+              {isRegister ? (
+                <SignupSteps key="signup" theme={theme} styles={styles} onDone={({ email, password: pass }) => signIn(email, pass)} />
+              ) : (
+              <>
               {/* Input: Username */}
               <View style={[styles.inputWrap, theme.isLight && { backgroundColor: theme.inputBg, borderColor: theme.borderTint }]}>
                 <Ionicons name="person-outline" size={20} color={theme.textSecondary} style={styles.inputIcon} />
@@ -364,23 +237,6 @@ export default function AuthScreen() {
                   autoCorrect={false}
                 />
               </View>
-
-              {/* Input: Email (Register Only) */}
-              {isRegister && (
-                <View style={[styles.inputWrap, theme.isLight && { backgroundColor: theme.inputBg, borderColor: theme.borderTint }]}>
-                  <Ionicons name="mail-outline" size={20} color={theme.textSecondary} style={styles.inputIcon} />
-                  <TextInput
-                    style={[styles.input, theme.isLight && { color: theme.textPrimary }]}
-                    placeholder={t('emailPlaceholderAuth')}
-                    placeholderTextColor={theme.textMuted}
-                    value={email}
-                    onChangeText={setEmail}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    keyboardType="email-address"
-                  />
-                </View>
-              )}
 
               {/* Input: Password */}
               <View style={[styles.inputWrap, theme.isLight && { backgroundColor: theme.inputBg, borderColor: theme.borderTint }]}>
@@ -405,21 +261,6 @@ export default function AuthScreen() {
                 </TouchableOpacity>
               </View>
 
-              {/* Input: Confirm Password (Register Only) */}
-              {isRegister && (
-                <View style={[styles.inputWrap, theme.isLight && { backgroundColor: theme.inputBg, borderColor: theme.borderTint }]}>
-                  <Ionicons name="shield-checkmark-outline" size={20} color={theme.textSecondary} style={styles.inputIcon} />
-                  <TextInput
-                    style={[styles.input, theme.isLight && { color: theme.textPrimary }]}
-                    placeholder={t('confirmPasswordPlaceholder')}
-                    placeholderTextColor={theme.textMuted}
-                    value={confirmPassword}
-                    onChangeText={setConfirmPassword}
-                    secureTextEntry={!showPassword}
-                  />
-                </View>
-              )}
-
               {/* Submit Button */}
               <TouchableOpacity
                 style={styles.submitBtn}
@@ -437,11 +278,13 @@ export default function AuthScreen() {
                     end={{ x: 1, y: 0 }}
                   >
                     <Text style={styles.submitText}>
-                      {isRegister ? t('createAccountBtn') : `${t('loginTab')} →`}
+                      {`${t('loginTab')} →`}
                     </Text>
                   </LinearGradient>
                 )}
               </TouchableOpacity>
+              </>
+              )}
             </>
           )}
 

@@ -29,6 +29,7 @@ import ModernAlertModal from '../components/ModernAlertModal';
 import ProBadge from '../components/ProBadge';
 import ProAuraBackground from '../components/ProAuraBackground';
 import ListeningVoicePicker from '../components/ListeningVoicePicker';
+import { showDialog } from '../../web/lib/dialog';
 import AdService from '../services/adService';
 import { getUserAvatar, CARTOON_AVATARS } from '../utils/avatar';
 
@@ -233,7 +234,9 @@ export default function ProfileScreen() {
     setCheckingEmailVerify(true);
     try {
       const res = await verifyProfileEmail(cleanCode);
-      if (res?.verified) {
+      if (res?.sessionEnded) {
+        showDialog(t('verifyEmailTitle'), t('signupSignInAgain')); // [web]
+      } else if (res?.verified) {
         setOtpCodeInput('');
         setEmailNotice(t('emailVerifiedSuccessMsg'));
         setTimeout(() => setEmailNotice(''), 4500);
@@ -341,7 +344,7 @@ export default function ProfileScreen() {
       setDeleteStep2Modal(false);
       showAlert({
         title: 'Silme Başarısız',
-        message: 'Hesap silinirken bir hata oluştu. Lütfen tekrar deneyin.',
+        message: e?.message || 'Hesap silinirken bir hata oluştu. Lütfen tekrar deneyin.',
         icon: 'alert-circle-outline',
         iconColor: '#f43f5e',
       });

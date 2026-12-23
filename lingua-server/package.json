@@ -1,0 +1,21 @@
+{
+  "name": "lingua-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "API server of the Lingua web app (sign-up, AI, community, messages)",
+  "main": "server.js",
+  "engines": { "node": ">=20.12" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js",
+    "preview:mail": "node scripts/preview-mail.js",
+    "list:unverified": "node scripts/list-unverified.js",
+    "migrate:emails": "node scripts/migrate-private-emails.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.21.2",
+    "firebase-admin": "^14.5.1",
+    "helmet": "^8.3.0"
+  }
+}

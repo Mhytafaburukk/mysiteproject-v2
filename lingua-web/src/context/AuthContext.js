@@ -696,6 +696,7 @@ export const AuthProvider = ({ children }) => {
           const info = await Api.getUserInfo(savedUser.username);
           const resolvedUid = info?.firebaseUid || initialUser.firebaseUid || '';
           const subDoc = await Api.getSubscriptionStatus(resolvedUid).catch(() => null);
+          const mine = await Api.getMyEmail().catch(() => null); // [web] not part of the profile
           if (info || subDoc) {
             const mergedBio =
               typeof info?.bio === 'string' && info.bio.trim()
@@ -708,8 +709,8 @@ export const AuthProvider = ({ children }) => {
               firebaseUid: resolvedUid || initialUser.firebaseUid || '',
               profilePic: info?.profilePic || initialUser.profilePic || null,
               bio: mergedBio,
-              email: info?.email !== undefined ? info.email : (initialUser.email || ''),
-              emailVerified: info?.emailVerified !== undefined ? info.emailVerified : (initialUser.emailVerified !== false),
+              email: mine?.email || initialUser.email || '',
+              emailVerified: mine ? mine.emailVerified : initialUser.emailVerified !== false,
               isPro: subDoc
                 ? Boolean(subDoc.isPro)
                 : info?.isPro !== undefined
@@ -1005,32 +1006,6 @@ export const AuthProvider = ({ children }) => {
     };
   };
 
-  const register = async (username, password, email) => {
-    const res = await Api.register(username, password, email);
-    if (res.success) {
-      if (res.needsVerification) {
-        return {
-          success: true,
-          needsVerification: true,
-          username: res.username || username.trim(),
-          email: res.email || (email || '').trim().toLowerCase(),
-          emailSent: res.emailSent,
-          emailError: res.emailError,
-        };
-      }
-      return await login(username, password);
-    }
-    return { success: false, message: res.message || 'Kayıt başarısız' };
-  };
-
-  const checkEmailVerification = async (targetUser, email, password) => {
-    return await Api.checkEmailVerification(targetUser, email, password);
-  };
-
-  const resendVerificationEmail = async (email, password) => {
-    return await Api.resendVerificationEmail(email, password);
-  };
-
   const logout = async () => {
     if (user?.username) {
       Api.setUserPresence(user.username, false).catch(() => {});
@@ -1301,12 +1276,8 @@ export const AuthProvider = ({ children }) => {
 
   const deleteAccount = async () => {
     if (user?.username) {
-      try {
-        Api.setUserPresence(user.username, false).catch(() => {});
-        await Api.deleteAccount(user.username);
-      } catch (e) {
-        console.warn('deleteAccount API error:', e);
-      }
+      const res = await Api.deleteAccount(user.username);
+      if (!res?.success) throw new Error(res?.message || 'Hesap silinemedi.'); // [web] keep the session
     }
     NotificationService.cancelStreakReminders().catch(() => {});
     await Storage.clearAll();
@@ -1367,7 +1338,7 @@ export const AuthProvider = ({ children }) => {
   const updateEmail = async (newEmail) => {
     if (!user) return { success: false };
     const cleanEmail = String(newEmail ?? '').trim().toLowerCase();
-    const res = await Api.updateEmail(user.username, cleanEmail);
+    const res = await Api.updateEmail(cleanEmail);
     if (res?.success) {
       const updatedUser = {
         ...user,
@@ -1382,7 +1353,11 @@ export const AuthProvider = ({ children }) => {
 
   const verifyProfileEmail = async (otpCode = '') => {
     if (!user?.username) return { success: false, verified: false };
-    const res = await Api.verifyProfileEmail(user.username, otpCode);
+    const res = await Api.verifyProfileEmail(otpCode);
+    if (res?.sessionEnded) { // [web] address changed through the link: Firebase closed this session
+      await logout();
+      return res;
+    }
     if (res?.success && res.verified) {
       const updatedUser = {
         ...user,
@@ -1412,7 +1387,7 @@ export const AuthProvider = ({ children }) => {
 
   const resendProfileEmailVerification = async () => {
     if (!user?.username) return { success: false };
-    const res = await Api.resendProfileEmailVerification(user.username);
+    const res = await Api.resendProfileEmailVerification();
     if (res?.success && res.alreadyVerified) {
       const updatedUser = {
         ...user,
@@ -1668,9 +1643,6 @@ export const AuthProvider = ({ children }) => {
         notificationsEnabled,
         toggleNotifications,
         login,
-        register,
-        checkEmailVerification,
-        resendVerificationEmail,
         logout,
         updateScore,
         markWordMastered,

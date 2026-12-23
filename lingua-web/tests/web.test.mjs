@@ -5,7 +5,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fromHash, stackFor, toHash } from '../web/lib/navHash.mjs';
 import { detectBase64Audio } from '../web/lib/audioFormat.mjs';
-import { continueUrlFor, mailErrorText, wasMailSent } from '../web/lib/verificationMail.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
@@ -60,22 +59,4 @@ test('every asset referenced by the build exists and no API key is published', (
   const js = fs.readFileSync(path.join(root, route(script)), 'utf8');
   assert.ok(!js.includes('/assets/node_modules/'));
   assert.ok(!/gsk_[A-Za-z0-9]{30,}/.test(js));
-});
-
-test('e-mail links return to this site only when Firebase allows its domain', () => {
-  const domains = ['localhost', 'linguaweb-16d32.firebaseapp.com', 'example.com'];
-  assert.equal(continueUrlFor('https://example.com', domains), 'https://example.com/app/');
-  assert.equal(continueUrlFor('https://www.example.com', domains), 'https://www.example.com/app/');
-  for (const origin of ['https://notexample.com', 'https://linguaweb.onrender.com', 'http://localhost:8090', '']) {
-    assert.equal(continueUrlFor(origin, domains), null, origin);
-  }
-  assert.equal(continueUrlFor('https://example.com', null), null);
-});
-
-test('mail errors are readable and carry the code; only an accepted request counts as sent', () => {
-  assert.match(mailErrorText({ code: 'auth/too-many-requests' }), /^Çok sık istek.*auth\/too-many-requests\)$/);
-  assert.match(mailErrorText({ code: 'auth/something-new' }), /gönderilemedi.*auth\/something-new/);
-  assert.match(mailErrorText(undefined), /bilinmeyen-hata/);
-  assert.equal(wasMailSent({ sentVia: 'firebase' }), true);
-  for (const res of [undefined, { sentVia: 'none' }, { sentVia: 'rejected' }, { sentVia: 'needs_client_update_email' }, { sentVia: 'custom', alreadyVerified: true }]) assert.equal(wasMailSent(res), false);
 });

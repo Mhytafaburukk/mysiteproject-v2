@@ -14,6 +14,9 @@ import SpotlightTour from './src/components/SpotlightTour';
 import StreakCelebrationModal from './src/components/StreakCelebrationModal';
 import ModernAlertModal from './src/components/ModernAlertModal';
 import Storage from './src/services/storage';
+import { verifyAccountLink } from './src/services/accountApi';
+import { showDialog } from './web/lib/dialog';
+import { clearMailLink, peekMailLink } from './web/lib/mailLink';
 import AdService from './src/services/adService';
 import TelemetryService from './src/services/telemetryService';
 import { setActiveChatNavigationState } from './src/services/notifications';
@@ -53,7 +56,7 @@ const TAB_ACCENTS = {
 };
 
 function MainNavigator() {
-  const { user, loading, isPro, dismissAdminWarning } = useAuth();
+  const { user, loading, isPro, dismissAdminWarning, verifyProfileEmail } = useAuth();
   const { currentScreen, baseScreen, navigate, goBack, screenParams, setTabTourDone } = useNav();
   const { isSlow } = useNetworkQuality();
 
@@ -65,6 +68,29 @@ function MainNavigator() {
     TelemetryService.init();
     TelemetryService.checkAndTrackD1Return().catch(() => { });
   }, []);
+
+  // [web] Links from e-mails. New accounts continue in AuthScreen; address changes are confirmed here.
+  useEffect(() => {
+    if (loading) return;
+    const link = peekMailLink('account');
+    if (link) {
+      clearMailLink();
+      showDialog(t('verifyEmailTitle'), t('signupLinkDesc'), [
+        { text: t('cancelBtn'), style: 'cancel' },
+        {
+          text: t('signupLinkBtn'),
+          onPress: async () => {
+            const res = await verifyAccountLink(link);
+            const ended = res.success && user && (await verifyProfileEmail('')).sessionEnded;
+            showDialog(t('verifyEmailTitle'), !res.success ? res.message : t(ended ? 'signupSignInAgain' : 'emailVerifiedSuccessMsg'));
+          },
+        },
+      ]);
+    } else if (user && peekMailLink('signup')) {
+      clearMailLink();
+      showDialog(t('verifyEmailTitle'), t('signupLoggedInMsg'));
+    }
+  }, [loading, user?.username]);
 
   useEffect(() => {
     if (umpRequestedRef.current || isPro) return;
@@ -307,7 +333,7 @@ function MainNavigator() {
       ) : !user ? (
         <View style={styles.screenContainer}>
           <StatusBar style="light" />
-          {!onboardingDone ? (
+          {!onboardingDone && !peekMailLink('signup') ? (
             <OnboardingScreen onComplete={handleOnboardingComplete} />
           ) : (
             <AuthScreen />

@@ -1,6 +1,7 @@
 // Browser fixes that must run before any screen module is evaluated.
 import { Alert, Dimensions } from 'react-native';
 import { showDialog } from './lib/dialog';
+import './lib/mailLink'; // reads and hides a link from an e-mail before the router sees the address
 
 export const MAX_APP_WIDTH = 520; // keep in sync with public/index.html
 
