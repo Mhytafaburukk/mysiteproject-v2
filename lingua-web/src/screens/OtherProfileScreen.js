@@ -36,6 +36,10 @@ const PROFILE_REPORT_REASONS = [
   { id: 'other', label: 'Diğer' },
 ];
 
+import MemberPage from '../web/pages/MemberPage';
+import { AlertDialog } from '../web/dialogs';
+import { useIsDesktop } from '../hooks/useWebLayout';
+
 export default function OtherProfileScreen() {
   const { user, following, toggleFollow } = useAuth();
   const { screenParams, navigate } = useNav();
@@ -61,6 +65,7 @@ export default function OtherProfileScreen() {
     iconColor: '#38bdf8',
   });
 
+  const isDesktop = useIsDesktop(); // [web]
   const isFollowing = following.includes(targetUsername);
   const isAiOrSelf =
     Boolean(targetUser?.isAI) ||
@@ -196,6 +201,24 @@ export default function OtherProfileScreen() {
   const isTargetPro = Boolean(
     targetUser?.isPro || targetUser?.isPremium || targetUser?.subscriptionTier === 'pro'
   );
+
+  // [web] Desktop page.
+  if (isDesktop) {
+    const isSelf = String(targetUsername || '').toLowerCase() === String(user?.username || '').toLowerCase();
+    const isAi = isAiOrSelf && !isSelf;
+    const fans = new Set((targetUser?.followers || []).map((f) => (typeof f === 'string' ? f : f?.username)));
+    if (user?.username) fans[isFollowing ? 'add' : 'delete'](user.username);
+    return (
+      <>
+        <MemberPage
+          {...{ loading, isAi, isSelf, isBlocked, blockBusy, isFollowing }} name={targetUsername} member={targetUser} avatar={getUserAvatar(targetUser || targetUsername)} isPro={isTargetPro} followers={fans.size}
+          onFollow={handleToggleFollow} onBlock={handleToggleBlock} onMessage={() => (isAi ? navigate('Mentor') : navigate('DirectMessage', { partner: targetUsername }))}
+          report={{ open: reportModalVisible, onOpen: setReportModalVisible, reasons: PROFILE_REPORT_REASONS, reason: selectedReason, onReason: setSelectedReason, note: reportNote, onNote: setReportNote, busy: reportBusy, onSubmit: handleSubmitReport }}
+        />
+        {alertModal.visible && <AlertDialog title={alertModal.title} message={alertModal.message} icon={alertModal.icon} confirmText="OK" onConfirm={() => setAlertModal((s) => ({ ...s, visible: false }))} />}
+      </>
+    );
+  }
 
   return (
     <LinearGradient colors={theme.bg} style={styles.container}>

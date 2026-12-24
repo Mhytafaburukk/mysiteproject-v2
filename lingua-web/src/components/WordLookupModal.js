@@ -14,6 +14,8 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
 import { useNav } from '../context/NavigationContext';
+import { useIsDesktop } from '../hooks/useWebLayout';
+import { LookupDialog } from '../web/dialogs';
 import AIService from '../services/aiService';
 import FsrsService from '../services/fsrsService';
 import Storage from '../services/storage';
@@ -200,6 +202,16 @@ export default function WordLookupModal({
     }).catch(() => {});
   };
 
+  const isDesktop = useIsDesktop(); // [web]
+  if (isDesktop) {
+    return (
+      <LookupDialog
+        {...{ open: visible, onClose, word: cleanWord, result, loading, errorMsg, saveOnlyMode, saved, isPro, remainingSaves, saving: savingSilent, onSave: handleToggleSave }}
+        limit={FREE_DAILY_SAVE_LIMIT} onSpeak={() => speakWord(cleanWord, detectedLang)}
+      />
+    );
+  }
+
   const content = (
     <View style={[styles.overlay, theme.isLight && { backgroundColor: 'rgba(15, 23, 42, 0.45)' }]}>
       <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
@@ -304,8 +316,8 @@ export default function WordLookupModal({
                     ? t('lookupSavedBtn')
                     : !isPro && remainingSaves <= 0
                     ? nativeLang === 'tr'
-                      ? 'Günlük Hak Doldu • Pro web’de yakında'
-                      : 'Daily Limit Reached • Pro coming soon'
+                      ? 'Günlük hak doldu, Pro’ya bak'
+                      : 'Daily limit reached, see Pro'
                     : t('lookupSaveBtn')}
                 </Text>
               </TouchableOpacity>

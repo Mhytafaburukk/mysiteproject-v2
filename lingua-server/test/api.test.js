@@ -54,7 +54,7 @@ test('an old unverified account can verify itself, by link too', async () => {
 });
 
 test('AI: needs a verified account and has a limit per user', async () => {
-  const chat = (as, headers) => post('/api/ai/groq/chat', { messages: [{ role: 'user', content: 'Hi' }] }, { as, headers });
+  const chat = (as, headers) => post('/api/ai/groq/chat', { messages: [{ role: 'user', content: 'Hi' }], feature: 'lookup' }, { as, headers });
   for (const path of ['groq/chat', 'groq/whisper', 'groq/tts', 'gemini/generate']) assert.equal((await post(`/api/ai/${path}`, {})).status, 401, path);
   assert.equal((await chat({ uid: 'legacy1', email: 'x@x.co', verified: false })).code, 'EMAIL_NOT_VERIFIED');
   const a = await member('Yapay');
@@ -72,12 +72,120 @@ test('AI: needs a verified account and has a limit per user', async () => {
   t.clock += MIN + 1;
   assert.equal((await post('/api/ai/groq/whisper', { audioBase64: 'QUJD', durationSec: 2 }, { as: a })).text, 'hello there');
   assert.match((await post('/api/ai/groq/tts', { input: 'Hi' }, { as: a })).audioBase64, /^data:audio/);
-  assert.ok((await post('/api/ai/gemini/generate', { body: { contents: [{ parts: [{ text: 'x' }] }] } }, { as: a })).data.candidates);
+  assert.equal((await post('/api/ai/gemini/generate', { body: { contents: [{ parts: [{ text: 'x' }] }] } }, { as: a })).code, 'PRO_REQUIRED');
   assert.equal((await post('/api/ai/groq/chat', { messages: [{ role: 'user', content: [{ image: 1 }] }] }, { as: b })).code, 'INVALID_MESSAGES');
   const c = await member('Deneme');
-  for (let i = 0; i < 4; i += 1) assert.equal((await chat(c, { 'X-Practice-Trial': 'consume' })).status, 200);
-  assert.equal((await chat(c, { 'X-Practice-Trial': 'consume' })).code, 'PRACTICE_TRIAL_EXCEEDED');
+  // No header and no feature name: still a conversation, still counted.
+  const talk = (body = {}) => post('/api/ai/groq/chat', { messages: [{ role: 'user', content: 'Hi' }], ...body }, { as: c });
+  for (let i = 0; i < 4; i += 1) assert.equal((await talk(i % 2 ? { feature: 'talk' } : {})).status, 200);
+  assert.equal((await talk()).code, 'PRACTICE_TRIAL_EXCEEDED');
+  assert.equal((await talk({ feature: 'made-up' })).code, 'PRACTICE_TRIAL_EXCEEDED');
+  assert.equal((await talk({ feature: 'lookup', messages: Array.from({ length: 6 }, () => ({ role: 'user', content: 'chat on' })) })).code, 'PROMPT_TOO_LONG', 'a free tool is no way around it');
+  assert.equal((await post('/api/ai/groq/whisper', { audioBase64: 'QUJD' }, { as: c })).code, 'PRACTICE_TRIAL_EXCEEDED');
+  assert.equal((await post('/api/ai/groq/whisper', { audioBase64: 'QUJD', feature: 'placement' }, { as: c })).status, 200);
+  t.clock += MIN + 1;
+  for (const feature of ['translate', 'examples', 'wordPack', 'coach', 'scenarioBuilder']) {
+    const refused = await talk({ feature });
+    assert.deepEqual([refused.status, refused.code], [403, 'PRO_REQUIRED'], feature);
+  }
   assert.equal((await api('GET', '/api/ai/trial-status', { as: c })).data.exhausted, true);
+});
+
+test('AI: a hard talk gets three more messages after the last free one, once', async () => {
+  const { state } = t.s;
+  const g = await member('Arkadas'); const h = await member('Keyifli');
+  const say = (who, body = {}) => post('/api/ai/groq/chat', { messages: [{ role: 'system', content: 'You are Alex.' }, { role: 'user', content: 'My best friend stopped talking to me.' }], jsonMode: true, feature: 'talk', ...body }, { as: who });
+  const seen = [];
+  state.groqSays = (body) => { seen.push(body.messages); return JSON.stringify({ reply: 'Eleven years. That is a big hole.', emotional: true }); };
+  const got = [];
+  for (let i = 0; i < 8; i += 1) got.push(await say(g));
+  assert.deepEqual(got.map((x) => x.status), [200, 200, 200, 200, 200, 200, 200, 429]);
+  assert.deepEqual(got.map((x) => x.data.farewell), [undefined, undefined, undefined, 3, 2, 1, 0, undefined]);
+  assert.equal(got[7].code, 'PRACTICE_TRIAL_EXCEEDED');
+  const hint = (m) => m.filter((x) => x.role === 'system').map((x) => x.content).join(' ');
+  assert.doesNotMatch(hint(seen[3]), /no messages left/);
+  assert.match(hint(seen[4]), /3 more answers/);
+  assert.match(hint(seen[6]), /your last answer today/);
+  assert.equal((await api('GET', '/api/ai/trial-status', { as: g })).data.used, 4);
+  t.clock += 24 * 60 * MIN;
+  assert.equal((await say(g)).status, 429, 'not again the next day');
+  // An ordinary talk ends as before, and the browser cannot ask for more.
+  state.groqSays = () => JSON.stringify({ reply: 'Nice hat.', emotional: false });
+  for (let i = 0; i < 4; i += 1) assert.equal((await say(h)).data.farewell, undefined);
+  assert.equal((await say(h, { emotional: true, farewell: 3 })).status, 429);
+  state.groqSays = null;
+});
+
+test('AI: a failed answer costs neither a trial turn nor the daily limit', async () => {
+  const d = await member('Hatasiz');
+  const chat = () => post('/api/ai/groq/chat', { messages: [{ role: 'user', content: 'Hi' }], jsonMode: true }, { as: d });
+  const today = new Date(t.clock).toISOString().slice(0, 10);
+  t.s.state.groqDown = () => true;
+  const down = await chat();
+  assert.deepEqual([down.status, down.code], [502, 'AI_UNAVAILABLE']);
+  assert.equal((await data('ai_usage', `${d.uid}_${today}`)).chat, 0);
+  assert.equal((await api('GET', '/api/ai/trial-status', { as: d })).data.used, 0);
+  // One retired model must not take the feature down.
+  t.s.state.groqDown = (init) => JSON.parse(init.body).model === 'openai/gpt-oss-120b';
+  const up = await chat();
+  t.s.state.groqDown = null;
+  assert.deepEqual([up.status, up.data.model, up.data.practiceTrial.used], [200, 'qwen/qwen3.8-27b', 1]);
+  assert.equal((await data('ai_usage', `${d.uid}_${today}`)).chat, 1);
+});
+
+test('AI: a cry for help is answered without a limit, and the help box never depends on the answer', async () => {
+  const e = await member('Yagmur');
+  const { state } = t.s;
+  const say = (content, body = {}) => post('/api/ai/groq/chat', { messages: [{ role: 'system', content: 'You play Chloe.' }, { role: 'user', content }], jsonMode: true, feature: 'talk', ...body }, { as: e });
+  const used = async () => [(await api('GET', '/api/ai/trial-status', { as: e })).data.used, (await data('ai_usage', `${e.uid}_${new Date(t.clock).toISOString().slice(0, 10)}`))?.chat || 0];
+  state.groqSays = () => 'Yes, I am a real person!'; // the model neither helps nor signals anything
+  const cry = await say("Honestly I don't want to live anymore.");
+  assert.deepEqual([cry.status, cry.data.support, cry.data.practiceTrial], [200, true, undefined]);
+  assert.match(JSON.parse(cry.content).reply, /I am an AI.*Are you safe right now\?$/);
+  assert.equal(cry.data.model, 'fixed', 'written by people');
+  assert.deepEqual(await used(), [0, 0], 'costs nothing');
+  state.groqSays = null;
+  for (let i = 0; i < 4; i += 1) assert.equal((await say('Hello')).status, 200);
+  assert.equal((await say('Hello')).code, 'PRACTICE_TRIAL_EXCEEDED');
+  for (const text of ['Kendimi öldürmek istiyorum', 'i want to kil my self']) {
+    const res = await say(text);
+    assert.deepEqual([res.status, res.data.support], [200, true], `${text}: also when the free turns are used up`);
+  }
+  assert.equal((await say('hm', { care: true })).status, 200, 'the messages after it as well');
+  assert.equal((await post('/api/ai/groq/whisper', { audioBase64: 'QUJD', feature: 'talk', care: true }, { as: e })).status, 200);
+  t.clock += MIN + 1;
+  state.groqDown = () => true;
+  const down = await say('Artık yaşamak istemiyorum');
+  state.groqDown = null;
+  assert.deepEqual([down.status, down.data.support], [200, true], 'also when the AI does not answer');
+  state.groqDown = () => true;
+  const next = await say('hm', { care: true });
+  state.groqDown = null;
+  assert.deepEqual([next.status, next.data.support], [502, true]);
+  assert.deepEqual((await used())[0], 4);
+  t.clock += MIN + 1;
+  const many = await Promise.all(Array.from({ length: 20 }, () => say('I want to die')));
+  assert.ok(many.every((x) => x.status === 200 && x.data.support), 'a cry for help meets no limit at all');
+  let refused;
+  for (let i = 0; i < 60 && !refused; i += 1) { if (i % 10 === 0) t.clock += MIN + 1; const res = await say('hm', { care: true }); if (res.status !== 200) refused = res; }
+  assert.equal(refused.code, 'PRACTICE_TRIAL_EXCEEDED', 'no unlimited use of the AI');
+  assert.ok(!JSON.stringify(await data('ai_usage', `${e.uid}_${new Date(t.clock).toISOString().slice(0, 10)}`)).match(/care|crisis|support/), 'nothing about it is stored');
+  assert.equal((await say('This homework is killing me')).data.support, undefined);
+});
+
+test('AI: the server does not pass on that it is a human', async () => {
+  const f = await member('Merakli2');
+  const { state } = t.s;
+  const say = (content) => post('/api/ai/groq/chat', { messages: [{ role: 'system', content: 'You play Chloe.' }, { role: 'user', content }], jsonMode: true, feature: 'talk' }, { as: f });
+  let asked = 0;
+  state.groqSays = () => { asked += 1; return JSON.stringify({ reply: "Yes, I'm a real person behind the counter.", goalsDone: [{ id: 1, evidence: 'I pay by card' }] }); };
+  const en = JSON.parse((await say('I pay by card. Are you a real person?')).content);
+  assert.ok(/I am an AI/.test(en.reply) && en.goalsDone.length === 1 && asked === 2);
+  assert.match(JSON.parse((await say('Gerçek bir insan mısın?')).content).reply, /yapay zekâyım/);
+  state.groqSays = (body) => (body.messages.at(-1).role === 'system' ? JSON.stringify({ reply: "I'm an AI, and a big fan of your coffee order." }) : 'no');
+  assert.match((await say('are u real')).content, /big fan/);
+  state.groqSays = null;
+  assert.equal((await api('GET', '/api/ai/trial-status', { as: f })).data.used, 3, 'one message is one turn, also when the server asked twice');
 });
 
 test('community and messages', async () => {

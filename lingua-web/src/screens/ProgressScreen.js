@@ -55,6 +55,9 @@ import {
   buildMiniSparkline,
 } from '../features/progress/utils/progressMetrics';
 import { getDailyPowerPacksByCefr } from '../features/progress/utils/progressDataPools';
+import ProgressPage from '../web/pages/ProgressPage';
+import { AlertDialog } from '../web/dialogs';
+import { useIsDesktop } from '../hooks/useWebLayout';
 import ProgressAuditModals from '../features/progress/components/ProgressAuditModals';
 
 export { computeAiSkillProfile };
@@ -75,6 +78,7 @@ export default function ProgressScreen() {
     updatePlacementCefr,
   } = useAuth();
   const { navigate } = useNav();
+  const isDesktop = useIsDesktop();
   const { nativeLang, effectiveUiLang, t } = useLanguage();
   const isTr = effectiveUiLang === 'tr';
   const { getPageTheme } = useTheme();
@@ -133,6 +137,7 @@ export default function ProgressScreen() {
   const [loadingDynamicAi, setLoadingDynamicAi] = useState(false);
   const [customAiResult, setCustomAiResult] = useState(null);
   const [loadingCustomAi, setLoadingCustomAi] = useState(false);
+  const [customAiError, setCustomAiError] = useState(false); // [web]
   const [drillCategory, setDrillCategory] = useState('all'); // 'all' | 'grammar' | 'vocab' | 'speaking'
   const [drillCorrectCount, setDrillCorrectCount] = useState(0);
 
@@ -386,6 +391,7 @@ export default function ProgressScreen() {
     const trimmed = customPhraseInput.trim();
     if (!trimmed || loadingCustomAi) return;
     setLoadingCustomAi(true);
+    setCustomAiError(false);
     try {
       const res = await AIService.generateDynamicProgressInsights({
         customSentence: trimmed,
@@ -400,8 +406,9 @@ export default function ProgressScreen() {
           keyPoint: res.keyStructure || res.expressionHighlighted || `${profile.nextCefr} Level Structure`,
           why: res.explanation || res.grammarNuance || `Upgraded for ${profile.cefr} → ${profile.nextCefr} fluency.`,
         });
-      }
+      } else setCustomAiError(true);
     } catch (_) {
+      setCustomAiError(true);
     } finally {
       setLoadingCustomAi(false);
     }
@@ -872,7 +879,7 @@ export default function ProgressScreen() {
         keyPoint: r.keyPoint || r.idiomToUse || `${targetLvl} Structure`,
         why: r.why,
       })),
-      ...rotated,
+      ...rotated.map((r) => ({ ...r, example: true })),
     ].slice(0, 5);
   }, [telemetry.scenarioMistakes, customAiResult, aiDynamicRephrases, refreshSeed, profile.cefr, profile.nextCefr]);
 
@@ -927,6 +934,144 @@ export default function ProgressScreen() {
 
     navigate('VideoCall', { customScenarioObj: targetedScenario });
   };
+
+  const placementTest = (
+      <PlacementTestModal
+        visible={placementModalVisible}
+        nativeLang={effectiveUiLang}
+        levelUpTarget={levelUpModalVisible ? { from: profile.cefr, to: profile.nextCefr } : null}
+        onClose={() => {
+          setPlacementModalVisible(false);
+          setLevelUpModalVisible(false);
+        }}
+        onCompleted={async (res) => {
+          const saved = await Storage.setPlacementTestState(user?.username, res);
+          setPlacementState(saved);
+          updatePlacementCefr?.(saved?.cefr || res?.cefr || null);
+          if (Array.isArray(res?.mistakes) && res.mistakes.length > 0) {
+            await Storage.recordAiTelemetry(user?.username, {
+              examMistakes: res.mistakes,
+              performanceDelta: 0,
+            }).catch(() => { });
+          } else {
+            setTelemetry((prev) => ({
+              ...prev,
+              performanceAdjustment: 0,
+              lastPerformanceDelta: 0,
+            }));
+          }
+          const latestTel = await Storage.getAiTelemetry(user?.username);
+          setTelemetry(latestTel);
+        }}
+        onOpenPro={(res) => {
+          navigate('Pro', { fromPlacement: true, placementResult: res });
+        }}
+      />
+  );
+
+  const DAILY_POWER_PACKS_BY_CEFR = getDailyPowerPacksByCefr(isTr);
+  const DAILY_POWER_PACKS = DAILY_POWER_PACKS_BY_CEFR[profile.cefr] || DAILY_POWER_PACKS_BY_CEFR.B1;
+  const dayIdx = (Math.floor(Date.now() / 86400000) + powerPackOffset) % DAILY_POWER_PACKS.length;
+  const pack = dynamicPowerPack || DAILY_POWER_PACKS[dayIdx];
+  const handleNextPowerPack = async () => {
+    if (powerPackBusy) return;
+    setPowerPackBusy(true);
+    setPowerTryFeedback(null);
+    const nextSeen = Array.from(
+      new Set([...seenPowerItems, pack.idiom, pack.powerWord].filter(Boolean))
+    ).slice(-24);
+    setSeenPowerItems(nextSeen);
+    try {
+      const uiLangKey = effectiveUiLang || nativeLang || 'tr';
+      const res = await AIService.generateDailyPowerPack({
+        currentCefr: profile.cefr,
+        nextCefr: profile.nextCefr,
+        nativeLang: uiLangKey,
+        excludeItems: nextSeen,
+      });
+      if (res?.ok && res?.pack) {
+        setDynamicPowerPack(res.pack);
+        const todayKey = new Date().toISOString().slice(0, 10);
+        Storage.set(`@lingua_daily_power_pack_v2_${uiLangKey}`, { date: todayKey, pack: res.pack }).catch(() => { });
+        return;
+      }
+    } catch (_) {
+    } finally {
+      setPowerPackBusy(false);
+    }
+    setPowerPackOffset((o) => o + 1);
+  };
+
+  const handlePowerTry = async () => {
+    const txt = powerTryInput.trim();
+    if (!txt || powerTryBusy) return;
+    setPowerTryBusy(true);
+    try {
+      const corr = await AIService.extractSentenceCorrection(txt);
+      await Storage.recordAiTelemetry(user?.username, {
+        userSentence: txt,
+        source: `${profile.cefr}→${profile.nextCefr} Power Pack`,
+        ...(corr?.hasMistake && corr?.corrected
+          ? {
+              scenarioMistake: {
+                original: txt,
+                corrected: corr.corrected,
+                explanation: corr.explanation,
+                scenarioTitle: `${profile.cefr}→${profile.nextCefr} Power Pack`,
+              },
+            }
+          : {}),
+      });
+      setPowerTryFeedback(
+        corr?.hasMistake && corr?.corrected
+          ? {
+              ok: false,
+              original: txt,
+              corrected: corr.corrected,
+              explanation: corr.explanation || '',
+            }
+          : {
+              ok: true,
+              original: txt,
+              corrected: txt,
+              explanation: isTr ? 'Harika cümle! Doğal ve akıcı görünüyor (+0.6 puan).' : 'Great sentence! Natural and fluent (+0.6 pts).',
+            }
+      );
+      setPowerTryInput('');
+    } catch (_) {
+    } finally {
+      setPowerTryBusy(false);
+    }
+  };
+
+  // [web] Desktop page; the phone layout follows below.
+  if (isDesktop) {
+    return (
+      <>
+        <ProgressPage
+          {...{ telemetry, profile, placementState, weakAnalysis, wrongWords, removeWrongWord, pack, powerPackBusy, powerTryInput, setPowerTryInput, powerTryFeedback, powerTryBusy, customPhraseInput, setCustomPhraseInput, loadingCustomAi, customAiError, loadingDynamicAi, rephraseItems, drillCategory, drillIdx, drillPicked, drillCorrectCount, shadowingIdx, shadowingBusyKey, shadowingScoredMap, shadowingErrorMap }}
+          drills={personalRemedyQuestions}
+          onNextPack={handleNextPowerPack} onPowerTry={handlePowerTry} onUpgrade={handleAnalyzeCustomSentence}
+          onRefresh={() => handleRefreshAiCoaching(true)} onVoice={handleLaunchWeaknessRoleplay} onShadow={handleToggleShadowPractice}
+          onDrillCategory={(c) => { setDrillCategory(c); setDrillIdx(0); setDrillPicked(null); setDrillCorrectCount(0); }}
+          onDrillPick={(opt, right) => { setDrillPicked(opt); if (right) setDrillCorrectCount((c) => c + 1); }}
+          onDrillGo={(i) => { setDrillIdx(i); setDrillPicked(null); if (i === 0) setDrillCorrectCount(0); }}
+          onWord={(word, context) => setLookupState({ visible: true, word, context })}
+          onPlacement={() => setPlacementModalVisible(true)}
+          onLevelUp={() => { setLevelUpModalVisible(true); setPlacementModalVisible(true); }}
+        />
+        {freePlacementInviteModal && (
+          <AlertDialog
+            icon="compass-outline" title={(effectiveUiLang || nativeLang) === 'en' ? 'Free level test' : 'Ücretsiz seviye testi'} message={(effectiveUiLang || nativeLang) === 'en' ? 'Grammar, reading, listening, writing and speaking, about 10-12 minutes. Free accounts can take it once.' : 'Dil bilgisi, okuma, dinleme, yazma ve konuşma; yaklaşık 10-12 dakika. Ücretsiz hesapta bir kez çözebilirsin.'}
+            confirmText={(effectiveUiLang || nativeLang) === 'en' ? 'Start the test' : 'Teste başla'} cancelText={t('freePlacementLaterBtn')}
+            onConfirm={() => { setFreePlacementInviteModal(false); setPlacementModalVisible(true); }} onCancel={() => setFreePlacementInviteModal(false)}
+          />
+        )}
+        {placementTest}
+        <WordLookupModal visible={lookupState.visible} word={lookupState.word} contextSentence={lookupState.context} onClose={() => setLookupState({ visible: false, word: '', context: '' })} />
+      </>
+    );
+  }
 
   return (
     <LinearGradient
@@ -1747,39 +1892,6 @@ export default function ProgressScreen() {
 
               {/* ── 3B. PRO DAILY LEVEL-UP POWER PACK (ALL CEFR LEVELS: A1->A2, A2->B1, B1->B2, B2->C1, C1->C2) ── */}
               {(() => {
-                const DAILY_POWER_PACKS_BY_CEFR = getDailyPowerPacksByCefr(isTr);
-                const DAILY_POWER_PACKS = DAILY_POWER_PACKS_BY_CEFR[profile.cefr] || DAILY_POWER_PACKS_BY_CEFR.B1;
-                const dayIdx = (Math.floor(Date.now() / 86400000) + powerPackOffset) % DAILY_POWER_PACKS.length;
-                const pack = dynamicPowerPack || DAILY_POWER_PACKS[dayIdx];
-                const handleNextPowerPack = async () => {
-                  if (powerPackBusy) return;
-                  setPowerPackBusy(true);
-                  setPowerTryFeedback(null);
-                  const nextSeen = Array.from(
-                    new Set([...seenPowerItems, pack.idiom, pack.powerWord].filter(Boolean))
-                  ).slice(-24);
-                  setSeenPowerItems(nextSeen);
-                  try {
-                    const uiLangKey = effectiveUiLang || nativeLang || 'tr';
-                    const res = await AIService.generateDailyPowerPack({
-                      currentCefr: profile.cefr,
-                      nextCefr: profile.nextCefr,
-                      nativeLang: uiLangKey,
-                      excludeItems: nextSeen,
-                    });
-                    if (res?.ok && res?.pack) {
-                      setDynamicPowerPack(res.pack);
-                      const todayKey = new Date().toISOString().slice(0, 10);
-                      Storage.set(`@lingua_daily_power_pack_v2_${uiLangKey}`, { date: todayKey, pack: res.pack }).catch(() => { });
-                      return;
-                    }
-                  } catch (_) {
-                  } finally {
-                    setPowerPackBusy(false);
-                  }
-                  setPowerPackOffset((o) => o + 1);
-                };
-
                 return (
                   <LinearGradient
                     colors={
@@ -1959,47 +2071,7 @@ export default function ProgressScreen() {
                         />
                         <TouchableOpacity
                           disabled={powerTryBusy || !powerTryInput.trim()}
-                          onPress={async () => {
-                            const txt = powerTryInput.trim();
-                            if (!txt || powerTryBusy) return;
-                            setPowerTryBusy(true);
-                            try {
-                              const corr = await AIService.extractSentenceCorrection(txt);
-                              await Storage.recordAiTelemetry(user?.username, {
-                                userSentence: txt,
-                                source: `${profile.cefr}→${profile.nextCefr} Power Pack`,
-                                ...(corr?.hasMistake && corr?.corrected
-                                  ? {
-                                      scenarioMistake: {
-                                        original: txt,
-                                        corrected: corr.corrected,
-                                        explanation: corr.explanation,
-                                        scenarioTitle: `${profile.cefr}→${profile.nextCefr} Power Pack`,
-                                      },
-                                    }
-                                  : {}),
-                              });
-                              setPowerTryFeedback(
-                                corr?.hasMistake && corr?.corrected
-                                  ? {
-                                      ok: false,
-                                      original: txt,
-                                      corrected: corr.corrected,
-                                      explanation: corr.explanation || '',
-                                    }
-                                  : {
-                                      ok: true,
-                                      original: txt,
-                                      corrected: txt,
-                                      explanation: isTr ? 'Harika cümle! Doğal ve akıcı görünüyor (+0.6 puan).' : 'Great sentence! Natural and fluent (+0.6 pts).',
-                                    }
-                              );
-                              setPowerTryInput('');
-                            } catch (_) {
-                            } finally {
-                              setPowerTryBusy(false);
-                            }
-                          }}
+                          onPress={handlePowerTry}
                           style={{
                             backgroundColor: theme.accent,
                             paddingHorizontal: 12,
@@ -3453,37 +3525,7 @@ export default function ProgressScreen() {
       </Modal>
 
       {/* ── MODAL 4: 4-SKILL PLACEMENT ASSESSMENT MODAL ── */}
-      <PlacementTestModal
-        visible={placementModalVisible}
-        nativeLang={effectiveUiLang}
-        levelUpTarget={levelUpModalVisible ? { from: profile.cefr, to: profile.nextCefr } : null}
-        onClose={() => {
-          setPlacementModalVisible(false);
-          setLevelUpModalVisible(false);
-        }}
-        onCompleted={async (res) => {
-          const saved = await Storage.setPlacementTestState(user?.username, res);
-          setPlacementState(saved);
-          updatePlacementCefr?.(saved?.cefr || res?.cefr || null);
-          if (Array.isArray(res?.mistakes) && res.mistakes.length > 0) {
-            await Storage.recordAiTelemetry(user?.username, {
-              examMistakes: res.mistakes,
-              performanceDelta: 0,
-            }).catch(() => { });
-          } else {
-            setTelemetry((prev) => ({
-              ...prev,
-              performanceAdjustment: 0,
-              lastPerformanceDelta: 0,
-            }));
-          }
-          const latestTel = await Storage.getAiTelemetry(user?.username);
-          setTelemetry(latestTel);
-        }}
-        onOpenPro={(res) => {
-          navigate('Pro', { fromPlacement: true, placementResult: res });
-        }}
-      />
+      {placementTest}
 
       <LearnedWordsModal
         visible={learnedModalVisible}

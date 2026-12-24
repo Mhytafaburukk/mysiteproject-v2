@@ -402,8 +402,11 @@ const sleepWithSession = (ms, sessionId) =>
     setTimeout(() => resolve(sessionId === activeSessionId), ms);
   });
 
-const playGroqOrpheusTTS = async (spokenText, voiceName, apiKey, sessionId) => {
-  const chunks = splitIntoOrpheusChunks(spokenText, 192);
+// [web] The English voice follows directions such as [warm]; it takes 200 characters, directions included.
+const TONES = ['warm', 'cheerful'];
+
+const playGroqOrpheusTTS = async (spokenText, voiceName, apiKey, sessionId, tone = '') => {
+  const chunks = splitIntoOrpheusChunks(spokenText, 186).map((x) => (TONES.includes(tone) ? `[${tone}] ${x}` : x));
   if (chunks.length === 0) return { playedAll: true, remainingText: '' };
 
   const baseDir = FileSystem.cacheDirectory || FileSystem.documentDirectory;
@@ -630,13 +633,14 @@ export const speakWord = async (text, langCode = 'auto', customOptions = {}) => 
           spokenText,
           customOptions.orpheusVoice || defaultVoice,
           apiKey,
-          mySessionId
+          mySessionId,
+          customOptions.tone
         );
         if (mySessionId !== activeSessionId || orpheusRes?.playedAll) {
           return;
         }
         if (orpheusRes?.remainingText) {
-          textToSpeakLocally = orpheusRes.remainingText;
+          textToSpeakLocally = orpheusRes.remainingText.replace(/\[(?:warm|cheerful)\] /g, '');
         }
       }
     }
@@ -654,7 +658,7 @@ export const speakWord = async (text, langCode = 'auto', customOptions = {}) => 
 
     const options = {
       pitch: safePitch,
-      rate: Math.max(0.86, Math.min(1.04, Number(customOptions.rate || 0.95))),
+      rate: Math.max(0.86, Math.min(1.04, Number(customOptions.rate || 0.95) - (customOptions.tone === 'warm' ? 0.05 : 0))), // [web] calmer next to someone who is hurting
     };
 
     if (isEnglish) {

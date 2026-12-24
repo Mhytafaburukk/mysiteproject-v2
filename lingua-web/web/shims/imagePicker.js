@@ -72,3 +72,6 @@ async function pick(options, useCamera) {
 
 export const launchImageLibraryAsync = (options) => pick(options, false);
 export const launchCameraAsync = (options) => pick(options, true);
+
+/** Desktop pages: a photo that was pasted, dropped or taken with the webcam. */
+export const imageFromFile = (file, options) => toJpeg(file, options);

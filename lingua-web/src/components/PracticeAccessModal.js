@@ -21,6 +21,8 @@ import Storage from '../services/storage';
 import AIService from '../services/aiService';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
+import { useIsDesktop } from '../hooks/useWebLayout';
+import { AccessDialog } from '../web/dialogs';
 
 export default function PracticeAccessModal({
   visible = false,
@@ -102,7 +104,7 @@ export default function PracticeAccessModal({
       }
 
       await Storage.setUserGroqApiKey(user?.username, trimmed);
-      await Storage.set(Storage.KEYS.AI_MODEL, 'llama-3.3-70b-versatile');
+      await Storage.set(Storage.KEYS.AI_MODEL, 'openai/gpt-oss-120b');
       setApiKeyInput('');
       if (onVerified) onVerified(trimmed);
       if (onClose) onClose(true);
@@ -112,6 +114,16 @@ export default function PracticeAccessModal({
       setVerifying(false);
     }
   };
+
+  const isDesktop = useIsDesktop(); // [web]
+  if (isDesktop) {
+    return (
+      <AccessDialog
+        open={Boolean(visible)} keyOnly={initialShowKey} exhausted={exhausted} value={apiKeyInput} onChange={(v) => { setApiKeyInput(v); if (status && status.type !== 'info') setStatus(null); }}
+        status={status} busy={verifying} onSave={handleVerifyAndSaveKey} onClose={() => onClose?.(false)} onPro={() => { onClose?.(true); onUpgradePro?.(); }}
+      />
+    );
+  }
 
   const accent = theme?.accent || '#38bdf8';
   const accentStrong = theme?.accentStrong || '#7dd3fc';

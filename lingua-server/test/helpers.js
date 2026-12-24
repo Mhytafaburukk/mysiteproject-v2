@@ -16,7 +16,8 @@ function settings(over = {}) {
     FIREBASE_SERVICE_ACCOUNT_JSON: JSON.stringify({ project_id: PROJECT, client_email: 'x@example.com', private_key: 'x' }),
     FIREBASE_WEB_API_KEY: 'web-key', WEB_APP_URL: 'https://site.example/app/', HASH_SECRET: 'h'.repeat(40),
     BREVO_API_KEY: 'brevo-key', BREVO_SENDER_EMAIL: 'Lingua <noreply@site.example>', GROQ_API_KEYS: 'groq-1,groq-2', GEMINI_API_KEY: 'gemini-key',
-    PUBLIC_SERVER_URL: 'https://api.example', ...over,
+    PUBLIC_SERVER_URL: 'https://api.example',
+    PADDLE_API_KEY: 'pdl_sdbx_apikey_x', PADDLE_WEBHOOK_SECRET: 'pdl_ntfset_secret', PADDLE_CLIENT_TOKEN: 'test_client', PADDLE_PRICE_MONTHLY: 'pri_month', PADDLE_PRICE_YEARLY: 'pri_year', ...over,
   };
 }
 
@@ -52,6 +53,22 @@ const tokenFor = (a) => `${b64({ alg: 'none', typ: 'JWT' })}.${b64({
   sub: a.uid, email: a.email, email_verified: a.verified, firebase: { sign_in_provider: a.email ? 'password' : 'anonymous' },
 })}.`;
 
+/** Paddle's sandbox: answers in the documented shape and remembers what was asked. */
+function paddle(u, init, json, state) {
+  const body = init.body ? JSON.parse(init.body) : null;
+  (state.paddle ||= []).push({ method: init.method, path: u.pathname, body, key: init.headers.Authorization });
+  if (state.paddleDown) return json({ error: { type: 'api_error', code: 'internal_error' } }, 500);
+  const price = (id, interval, amount) => ({ price: { id, billing_cycle: { interval, frequency: 1 }, unit_price: { amount, currency_code: 'EUR' } }, totals: { total: amount }, formatted_totals: { total: `€${Number(amount) / 100}` } });
+  if (u.pathname === '/pricing-preview') return json({ data: { currency_code: 'EUR', details: { line_items: [price('pri_month', 'month', '499'), price('pri_year', 'year', '3999')] } } });
+  if (u.pathname === '/transactions') return json({ data: { id: 'txn_1', status: 'draft', custom_data: body.custom_data } }, 201);
+  if (u.pathname.endsWith('/cancel')) {
+    if (state.paddleCanceled) return json({ error: { type: 'request_error', code: 'subscription_is_canceled_action_invalid' } }, 400);
+    return json({ data: { status: body.effective_from === 'immediately' ? 'canceled' : 'active', scheduled_change: body.effective_from === 'immediately' ? null : { action: 'cancel', effective_at: '2027-01-24T12:00:00Z' } } });
+  }
+  if (u.pathname.endsWith('/portal-sessions')) return json({ data: { urls: { general: { overview: 'https://portal.example/all' }, subscriptions: [{ update_subscription_payment_method: 'https://portal.example/one' }] } } }, 201);
+  return json({ data: {} });
+}
+
 /** Answers for Brevo, Firebase's password check, Groq and Gemini. */
 function fakeFetch({ accounts, mails, calls = [], state = {} }) {
   const chat = JSON.stringify({ reply: 'Sure! What would you like to order today?', completedTaskIds: [], allTasksCompleted: false, userMistakes: [], userTranscript: 'hello there' });
@@ -72,10 +89,12 @@ function fakeFetch({ accounts, mails, calls = [], state = {} }) {
     }
     if (u.host === 'api.groq.com') {
       if (state.badKey && init.headers.Authorization.endsWith(state.badKey)) return json({}, 401);
+      if (state.groqDown?.(init)) return json({ error: { code: 'model_decommissioned' } }, 400);
       if (u.pathname.endsWith('/transcriptions')) return json({ text: 'hello there', language: 'english' });
       if (u.pathname.endsWith('/speech')) return new Response(Buffer.from('RIFF'));
-      return json({ choices: [{ message: { content: chat } }] });
+      return json({ choices: [{ message: { content: state.groqSays?.(JSON.parse(init.body)) ?? chat } }] });
     }
+    if (u.host === 'sandbox-api.paddle.com') return paddle(u, init, json, state);
     if (u.host === 'generativelanguage.googleapis.com') return json({ candidates: [{ content: { parts: [{ text: 'hi' }] } }] });
     throw new Error(`Unexpected request to ${u.host}`);
   };

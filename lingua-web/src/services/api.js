@@ -2,10 +2,9 @@
 import Storage from './storage';
 import FirebaseService from './firebaseService';
 import comprehensiveWordList from '../data/words';
-import { INTERVIEW_MODES, MOCK_EVALUATION_TEMPLATE } from '../data/mockInterviews';
 import { TUTORS } from '../data/tutors';
 import AIService from './aiService';
-import { generateDynamicMentorReply } from './aiMentor';
+import { readAnswer } from './ai/prompts/conversation.v2.js';
 import { getAiProxyConfig } from './ai/clients/proxy';
 import { Platform } from 'react-native';
 import { auth } from './firebase';
@@ -471,10 +470,11 @@ export const Api = {
     // 1. Send via Firebase (and generate intelligent dynamic AI reply)
     try {
       const fbRes = await FirebaseService.sendMessage(s, r, content, extras);
-      if (fbRes.success || fbRes.quotaExceeded || fbRes.trialExhausted) return fbRes;
+      if (fbRes.success || fbRes.error) return fbRes;
     } catch (e) {
       console.warn("Firebase sendMessage error:", e);
     }
+    if (['English_Mentor', 'English_AI', 'Sarah_Tutor', 'David_Tutor'].includes(r)) return { success: false, error: 'AI_UNAVAILABLE' };
 
     // 2. Try Node.js server
     const res = await this.request('/send-message', {
@@ -504,127 +504,27 @@ export const Api = {
       created_at: new Date().toISOString()
     });
 
-    if (r === 'English_Mentor' || r === 'English_AI' || r === 'Sarah_Tutor') {
-      const aiReply = generateDynamicMentorReply(content, cached);
-      cached.push({
-        id: (Date.now() + 1).toString(),
-        sender: r,
-        receiver: s,
-        content: aiReply,
-        created_at: new Date().toISOString()
-      });
-    }
-
     await Storage.set(chatKey, cached);
     return { success: true };
   },
 
   // --- MOCK INTERVIEW ---
-  async interviewChat({ username, mode, message, history, apiKey, model, isDebrief }) {
-    const res = await this.request('/api/interview/chat', {
-      method: 'POST',
-      body: JSON.stringify({ username, mode, message, history, apiKey, model, isDebrief })
+  async interviewChat({ mode, message, history, apiKey = '', isDebrief = false, isPro = false, care = false }) {
+    // [web] Answered by the AI service; without an answer the caller shows an error instead of canned text or scores.
+    const system = isDebrief
+      ? `You evaluated a job interview practice: ${mode}. Using ONLY the conversation, write an honest evaluation in simple English: overall impression, technical content, English (with corrected sentences), what went well, what to improve next. Do not invent answers. If there is little to judge, say so. Under 280 words, with short headings.`
+      : `You are an AI playing the lead technical interviewer in this practice interview: ${mode}. Talk like a friendly, experienced colleague, not like a questionnaire. First react to what the candidate really said: pick up one concrete detail, say honestly what is strong or unclear, and answer their question if they asked one. If they sound nervous or stuck, take the pressure off for a moment. Refer back to earlier answers when it fits. Then ask at most one follow-up question that grows out of their answer. Never repeat stock phrases such as "Great answer". Do not correct their English. Natural spoken English, 2 to 4 sentences, no lists. Never claim to be a real human. If they sound as if they may hurt themselves, do not want to live or are in danger, leave the interview and set "needsSupport" to true.
+Answer with one valid JSON object and nothing else: {"reply": "what you say", "needsSupport": false}`;
+    const past = (history || []).slice(-20);
+    const res = await AIService._callGroqChatRaw({
+      feature: 'talk', care, apiKey, jsonMode: !isDebrief, temperature: isDebrief ? 0.3 : 0.7, timeoutMs: 40000, practiceTrialAction: isPro ? '' : 'consume',
+      messages: [{ role: 'system', content: system }, ...past, ...(isDebrief ? [{ role: 'user', content: message }] : [])],
     });
-
-    if (!res._offline && res.reply) return res;
-
-    if (isDebrief) {
-      return {
-        success: true,
-        reply: `## INTERVIEW DEBRIEF & EVALUATION\n\n### Overall Rating: 90 / 100\n- **Technical Architecture Score**: 89/100\n- **English Fluency & Delivery**: 91/100\n\n### Strengths:\n1. Structured answers using STAR technique.\n2. Precise technical terminology.\n\n### Next Steps:\n- Continue practicing P99 latency discussions and edge case handling!`,
-        isDebrief: true
-      };
-    }
-
-    const prompts = [
-      `That's a sound architectural decision. Now, how would you design the fallback strategy if the primary database layer experiences high replication lag?`,
-      `Interesting perspective. Can you walk me through the trade-offs between consistency and availability in this specific service?`,
-      `Great explanation! How would you measure performance and monitor bottlenecks once this feature is deployed to production?`
-    ];
-    return {
-      success: true,
-      reply: prompts[Math.floor(Math.random() * prompts.length)]
-    };
+    const answer = !res?.ok ? null : isDebrief ? { reply: res.content } : readAnswer(res.content);
+    if (answer?.reply) return { success: true, reply: answer.reply, isDebrief: Boolean(isDebrief), needsSupport: Boolean(res.support || answer.needsSupport), practiceTrial: res.practiceTrial || null };
+    return { success: false, needsSupport: Boolean(res?.support), quotaExceeded: Boolean(res?.quotaExceeded), practiceTrial: res?.practiceTrial || null, error: res?.detail || '' };
   },
 
-  // --- VIDEO & VOICE CALL CHAT (Firebase AI Logic / Gemini 2.5 Flash) ---
-  async videoCallChat({
-    username,
-    message,
-    history = [],
-    tutorName,
-    mode = 'roleplay',
-    scenario = null,
-    completedTaskIds = [],
-    turnsOnCurrentTask = 0,
-    freeTalkLevel = 'B1',
-    freeTalkLang = 'en',
-    learningLang = '',
-    nativeLang = 'tr',
-    apiKey = '',
-    isPro = false
-  }) {
-    try {
-      const result = await AIService.sendMessage({
-        mode,
-        message,
-        history,
-        scenario,
-        completedTaskIds,
-        turnsOnCurrentTask,
-        freeTalkLevel,
-        freeTalkLang,
-        learningLang,
-        nativeLang,
-        apiKey,
-        isPro
-      });
-
-      if (typeof result === 'string') {
-        return {
-          success: true,
-          reply: result,
-          mode: 'casual_chat',
-          tutor: tutorName || 'English_Mentor'
-        };
-      }
-
-      if (result?.quotaExceeded || result?.trialExhausted) {
-        return {
-          success: false,
-          quotaExceeded: true,
-          trialExhausted: Boolean(result.trialExhausted),
-          practiceTrial: result.practiceTrial || null,
-          detail: result.detail || result.reply || '',
-          mode: 'roleplay',
-          tutor: tutorName || 'English_Mentor'
-        };
-      }
-
-      return {
-        success: true,
-        reply: result?.reply || "I'm listening. Please continue.",
-        completedTaskIds: result?.completedTaskIds || completedTaskIds,
-        allTasksCompleted: result?.allTasksCompleted || false,
-        userMistakes: result?.userMistakes || [],
-        updatedTasks: result?.updatedTasks || [],
-        practiceTrial: result?.practiceTrial || null,
-        mode: 'roleplay',
-        tutor: tutorName || 'English_Mentor'
-      };
-    } catch (err) {
-      console.warn('videoCallChat AIService error:', err);
-      return {
-        success: true,
-        reply: "I hear you clearly. Let's move to the next point.",
-        completedTaskIds,
-        allTasksCompleted: false,
-        userMistakes: [],
-        updatedTasks: [],
-        tutor: tutorName || 'English_Mentor'
-      };
-    }
-  }
 };
 
 export default Api;

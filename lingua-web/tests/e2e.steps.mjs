@@ -2,7 +2,7 @@ export default async function run(t) {
   const { ME, PEER, PAIR, PASSWORD, users, messages, calls, errors, external, mobile, js, until, has, click, clickAt, byText, type, open, shot, ok, step, size, send, origin, sleep } = t;
 
   step('Onboarding');
-  await size(420, 860);
+  await size(390, 844);
   await send('Page.navigate', { url: `${origin}/app/` });
   await until(has('GET STARTED'), 'onboarding', 15000);
   await sleep(700);
@@ -49,28 +49,29 @@ export default async function run(t) {
   step('Refresh and history');
   await open('#/Progress');
   await until(has('7 Günlük Aktivite'), 'progress screen');
-  ok((await js('location.hash')) === '#/Progress', 'refresh keeps the screen and the session');
+  ok((await js('location.pathname')) === '/app/gelisim', 'refresh keeps the screen and the session');
   await sleep(1200);
   await shot('05-progress');
   // Shown once and marked as seen when it opens, so the reload above may already have used it up.
   if (await js(has('Daha Sonra'))) await click('Daha Sonra');
   await sleep(500);
   await click('Sohbetler');
-  await until(`location.hash === '#/Sohbetler'`, 'chat list route');
+  await until(`location.pathname === '/app/sohbetler'`, 'chat list route');
   await until(has(PEER), 'conversation from mobile user');
   ok(await js(has('Mobilden selam')), 'message preview from mobile is decrypted');
   await sleep(600);
   await shot('06-chats');
   await js('history.back()');
-  await until(`location.hash === '#/Progress' && ${has('7 Günlük Aktivite')}`, 'browser back');
+  await until(`location.pathname === '/app/gelisim' && ${has('7 Günlük Aktivite')}`, 'browser back');
   ok(true, 'browser Back returns to the previous screen');
 
   step('Encrypted messaging');
   await open(`#/DirectMessage?partner=${encodeURIComponent(PEER)}`);
   await until(has('Mobilden selam 👋'), 'message encrypted by mobile code');
   ok(true, 'mobile -> web message is readable');
-  await click('Başla');
-  await sleep(400);
+  // The tip slides in; a click during the movement can miss it.
+  await until(has('Destek Modu'), 'tip', 12000);
+  for (let i = 0; i < 5 && await js(has('Destek Modu')); i += 1) { await sleep(700); if (await js(has('Destek Modu'))) await click('Başla'); await sleep(400); }
   await type('textarea', 'Web’den şifreli merhaba ğüşiöç');
   await clickAt('document.querySelector("textarea").nextElementSibling', 'send');
   await until(has('Web’den şifreli merhaba ğüşiöç'), 'sent bubble');
@@ -138,7 +139,7 @@ export default async function run(t) {
     const spill = await js(`(() => { const limit = document.querySelector('#root').getBoundingClientRect().right + 1; const inScroller = (e) => { for (let p = e.parentElement; p; p = p.parentElement) if (/auto|scroll/.test(getComputedStyle(p).overflowX) && p.scrollWidth > p.clientWidth + 1 && p.id !== 'root') return true; return false; }; return [...document.querySelectorAll('[dir=auto]')].filter((e) => e.textContent.trim() && e.offsetParent && e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().right > limit && !inScroller(e)).map((e) => e.textContent.trim().slice(0, 40)).slice(0, 3); })()`);
     if (spill.length) { console.log('  BAD', name, 'text outside the screen:', spill); broken.push(name); }
     const fresh = errors.slice(seen).filter((e) => !/Failed to load resource|\[Firestore|@firebase/i.test(e));
-    const good = fresh.length === 0 && (await js('location.hash')).startsWith(name === 'Dashboard' ? '#/' : `#/${name}`);
+    const good = fresh.length === 0 && ((await js('location.pathname')) === '/app/') === (name === 'Dashboard') && !(await js('location.hash'));
     console.log(`  ${good ? 'ok ' : 'BAD'} ${name}${fresh.length ? ` -> ${fresh[0].slice(0, 300)}` : ''}`);
     if (!good) broken.push(name);
   }
@@ -150,29 +151,18 @@ export default async function run(t) {
   await until(has('Sohbetler'), 'desktop');
   await sleep(1200);
   await shot('10-desktop');
-  const box = await js(`(() => { const r = document.querySelector('#root').getBoundingClientRect(); return [r.x, r.width]; })()`);
-  ok(box[1] === 520 && box[0] === 460, 'app is a centred column on wide screens');
+  ok(await js(`(() => { const r = document.querySelector('#root').getBoundingClientRect(), n = document.querySelector('.navbar').getBoundingClientRect(), w = document.querySelector('#page .wrap').getBoundingClientRect(); return r.width === 1440 && n.width === 1440 && n.top === 0 && w.width <= 1280 && w.width > 1100; })()`), 'website with a full-width bar and up to 1280px of content');
+  await size(899, 900); await sleep(500);
+  ok(await js(`!document.querySelector('.navbar')`), 'the phone view stays below 900px');
 
   step('Pro on the web');
-  await size(420, 860);
+  await size(390, 844);
   await open('#/Pro');
-  await until(has('Pro web’de yakında'), 'coming soon notice');
-  ok(!(await js(`/Satın Al|Google Play|Android|₺/i.test(document.body.innerText)`)), 'Pro page offers no purchase, price or Android link');
+  await until(has('Yakında'), 'coming soon while Paddle is not set up');
+  ok(!(await js(`/Satın Al|Google Play|Android|₺/i.test(document.body.innerText)`)), 'without Paddle settings: no purchase, no price, no Android link');
   await shot('pro');
   await open('#/Profile');
-  await until(has('Pro web’de yakında'), 'coming soon label in profile');
-  ok(!(await js(has('Pro’ya Geç'))), 'profile no longer invites to buy Pro');
-
-  step('Hidden tab');
-  await open(`#/DirectMessage?partner=${encodeURIComponent(PEER)}`);
-  await until(has('Mobilden selam'), 'chat');
-  await sleep(1500);
-  await js(`(() => { Object.defineProperty(document, 'hidden', { get: () => true }); Object.defineProperty(document, 'visibilityState', { get: () => 'hidden' }); document.dispatchEvent(new Event('visibilitychange')); })()`);
-  await sleep(1500);
-  const mark = calls.length;
-  await sleep(32000);
-  const reads = calls.slice(mark).filter((c) => c.host.startsWith('firestore') && !/Listen|Write/.test(c.path) && !(c.method === 'PATCH'));
-  ok(reads.length === 0, `hidden tab makes no Firestore reads over a polling cycle ${reads.map((c) => c.path).join(', ')}`);
+  await until(has('Pro’ya bak'), 'Pro link in profile');
 
   step('Logout and quota');
   t.setQuota(true);

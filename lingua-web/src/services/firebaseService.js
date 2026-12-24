@@ -4,7 +4,7 @@ import {
   doc,
   getDoc,
   getDocs,
-  setDoc,
+  setDoc as sdkSetDoc,
   updateDoc,
   deleteDoc,
   addDoc,
@@ -267,6 +267,15 @@ const DEFAULT_AI_TUTORS = [
   }
 ];
 
+// [web] The SDK's live connection can be blocked in a browser, and its writes then wait forever.
+// Plain fields of a profile go over REST first; every write ends with success or an error.
+const isPlain = (v) => v === null || typeof v !== 'object' || (Array.isArray(v) && v.every((x) => x === null || typeof x !== 'object'));
+async function setDoc(ref, data, options) {
+  if (options?.merge && ref.parent.id === 'users' && Object.values(data).every(isPlain) && (await restPatchDoc('users', ref.id, data, 4000))) return;
+  const written = await raceTimeout((options ? sdkSetDoc(ref, data, options) : sdkSetDoc(ref, data)).then(() => true), 6000, false);
+  if (!written) throw new Error('write timed out');
+}
+
 export const FirebaseService = {
   // 1. REGISTER USER (Firebase Auth + Verification Email)
   // 2. LOGIN USER (Username OR Email)
@@ -397,11 +406,13 @@ export const FirebaseService = {
           return cachedEntry.data;
         }
 
+        let missing = false; // [web] the server says there is no such member
         try {
           let d = null;
           const restRes = isFirestoreQuotaExhausted()
             ? null
             : await restGetDoc('users', clean, 3500, PROFILE_VIEW_FIELDS);
+          missing = restRes?.exists === false; // [web]
           if (restRes?.exists && restRes.data) {
             d = restRes.data;
           } else if (restRes === null && !isFirestoreQuotaExhausted()) {
@@ -434,6 +445,7 @@ export const FirebaseService = {
         }
 
         return cachedEntry?.data || {
+          missing,
           username: clean,
           uid: `uid_${clean.toLowerCase().replace(/[^a-z0-9]/g, '_')}`,
           knownWords: 0,
@@ -827,6 +839,19 @@ export const FirebaseService = {
                       createdAt: now
                     };
 
+                    const cached = (await Storage.get(localKey)) || [];
+                    const isAi = AI_HANDLES.includes(r);
+                    let answer = null;
+                    if (isAi) {
+                      // [web] The AI answers first. If it cannot, nothing is stored and the screen offers "try again".
+                      answer = await AIService.sendMessage({
+                        mood: extras.mood || '', // [web]
+                        mode: extras.mode || 'casual_chat', message: content, history: cached, scenario: extras.scenario, completedTaskIds: extras.completedTaskIds || [],
+                        cefrLevel: extras.cefrLevel || 'B1', nativeLang: extras.nativeLang || 'tr', learningLang: extras.learningLang || '', apiKey: extras.apiKey || '', isPro: Boolean(extras.isPro), care: Boolean(extras.care),
+                      }).catch(() => ({ error: 'AI_UNAVAILABLE' }));
+                      if (answer.error) return { success: false, ...answer };
+                    }
+
                     try {
                       const restCreated = await restCreateDoc('messages', userMessage, 5500);
                       if (!restCreated) {
@@ -837,7 +862,6 @@ export const FirebaseService = {
                     }
 
                     // Lokal cache (düz metin ve medya olarak sakla)
-                    const cached = (await Storage.get(localKey)) || [];
                     const previewLine =
                       messageType === 'image'
                         ? '📷 Photo'
@@ -852,7 +876,6 @@ export const FirebaseService = {
                     });
                     Storage.set(localKey, cached).catch(() => { });
 
-                    const isAi = r === 'English_Mentor' || r === 'English_AI' || r === 'Sarah_Tutor' || r === 'David_Tutor';
                     if (!isAi) {
                       notifyDmSignal({ pairId, receiver: r, sender: s });
                       (async () => {
@@ -909,47 +932,8 @@ export const FirebaseService = {
                       })();
                     }
 
-                    // AI mentor ise otomatik yanıt üret (Firebase AI Logic / Gemini 2.5 Flash)
                     if (isAi) {
-                      let aiReplyText = "I'm right here with you! What's on your mind?";
-                      let aiResultObj = null;
-
-                      try {
-                        const mode = extras.mode || 'casual_chat';
-                        const aiResponse = await AIService.sendMessage({
-                          mode,
-                          message: content,
-                          history: cached,
-                          scenario: extras.scenario,
-                          completedTaskIds: extras.completedTaskIds || [],
-                          cefrLevel: extras.cefrLevel || 'B1',
-                          nextCefr: extras.nextCefr || 'B2',
-                          nativeLang: extras.nativeLang || 'tr',
-                          learningLang: extras.learningLang || (extras.nativeLang === 'en' ? 'tr' : 'en'),
-                          apiKey: extras.apiKey || '',
-                          isPro: Boolean(extras.isPro),
-                        });
-
-                        if (typeof aiResponse === 'string') {
-                          aiReplyText = aiResponse;
-                        } else if (aiResponse && typeof aiResponse === 'object') {
-                          aiResultObj = aiResponse;
-                          aiReplyText = aiResponse.detail || aiResponse.reply || "Got it! Let's continue.";
-                        }
-                      } catch (aiErr) {
-                        console.warn('AIService sendMessage error:', aiErr);
-                      }
-
-                      if (aiResultObj?.trialExhausted || aiResultObj?.quotaExceeded) {
-                        return {
-                          success: false,
-                          quotaExceeded: true,
-                          trialExhausted: Boolean(aiResultObj.trialExhausted),
-                          practiceTrial: aiResultObj.practiceTrial || null,
-                          detail: aiReplyText,
-                        };
-                      }
-
+                      const aiReplyText = answer.reply;
                       // AI mesajını da şifrele
                       const encryptedAiReply = encryptContent(aiReplyText, pairId);
 
@@ -961,11 +945,12 @@ export const FirebaseService = {
                         receiverId: senderUid,
                         content: encryptedAiReply, // Şifreli
                         createdAt: new Date().toISOString(),
-                        roleplayData: aiResultObj || null
+                        roleplayData: null, // [web] would hold the texts unencrypted
                       };
 
                       try {
-                        await addDoc(collection(db, 'messages'), aiMessage);
+                        // [web] Stored like the user's message; a blocked connection must not hold back the answer.
+                        if (!(await restCreateDoc('messages', aiMessage, 5500))) await raceTimeout(addDoc(collection(db, 'messages'), aiMessage), 3000, null);
                       } catch (err) {
                         console.warn('Firestore AI reply addDoc error:', err);
                       }
@@ -976,8 +961,10 @@ export const FirebaseService = {
                       return {
                         success: true,
                         reply: aiReplyText,
-                        roleplayData: aiResultObj,
-                        practiceTrial: aiResultObj?.practiceTrial || null,
+                        userMistakes: answer.userMistakes,
+                        needsSupport: answer.needsSupport,
+                        emotional: answer.emotional, mood: answer.mood, farewell: answer.farewell, // [web]
+                        practiceTrial: answer.practiceTrial || null,
                       };
                     }
 

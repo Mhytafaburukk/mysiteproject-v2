@@ -1,6 +1,7 @@
 // src/services/ai/clients/groq.js - Groq Chat Client (Proxy-First + Local Key Pool Fallback & Model Rotation)
 import Storage from '../../storage.js';
 import { callGroqChatViaProxy, getAiProxyConfig } from './proxy.js';
+import { answerSafely } from '../safety.js';
 
 let cachedGroqModels = null;
 let cachedGroqModelsKey = null;
@@ -73,7 +74,7 @@ export async function testGroqApiKey(apiKey) {
     if (res.ok) {
       return {
         ok: true,
-        message: 'Groq bağlantısı doğrulandı (Whisper + Llama 3.3 hazır).',
+        message: 'Groq bağlantısı doğrulandı (sohbet ve konuşma tanıma hazır).',
       };
     }
 
@@ -99,13 +100,10 @@ export async function testGroqApiKey(apiKey) {
 export async function getGroqChatModels(apiKey) {
   const key = (apiKey || '').trim();
   const preferredOrder = [
-    'llama-3.3-70b-versatile',
-    'meta-llama/llama-4-scout-17b-16e-instruct',
-    'meta-llama/llama-4-maverick-17b-128e-instruct',
+    // [web] The Llama models and qwen3-32b were shut down in 2026.
     'openai/gpt-oss-120b',
+    'qwen/qwen3.8-27b',
     'openai/gpt-oss-20b',
-    'qwen/qwen3-32b',
-    'llama-3.1-8b-instant',
   ];
 
   if (cachedGroqModels && cachedGroqModelsKey === key && cachedGroqModels.length > 0) {
@@ -126,7 +124,7 @@ export async function getGroqChatModels(apiKey) {
 
     if (res.ok) {
       const data = await res.json();
-      const excluded = ['whisper', 'tts', 'orpheus', 'playai', 'guard', 'embedding', 'allam', 'arabic'];
+      const excluded = ['whisper', 'tts', 'orpheus', 'playai', 'guard', 'embedding', 'allam', 'arabic', 'compound'];
       const activeIds = (data?.data || [])
         .filter((m) => m && m.id && m.active !== false)
         .map((m) => m.id)
@@ -156,6 +154,9 @@ export async function callGroqChatRaw({
   maxTokens,
   timeoutMs = 20000,
   practiceTrialAction = '',
+  feature = '', // [web] what the request is for; the server checks Pro and free turns with it
+  care = false, // [web] the conversation turned serious
+  goals = [], // [web] open practice goals
 }) {
   // Always honor the user's own saved Groq key directly so BYOK never consumes shared trial/server quota.
   const explicitKey = String(apiKey || '').trim();
@@ -176,6 +177,9 @@ export async function callGroqChatRaw({
       maxTokens,
       timeoutMs,
       practiceTrialAction,
+      feature,
+      care,
+      goals,
     });
     if (proxyRes?.ok || proxyRes?.quotaExceeded) {
       return proxyRes;
@@ -186,7 +190,13 @@ export async function callGroqChatRaw({
     }
   }
 
-  const keyPool = await getGroqApiKeys(personalKey || apiKey);
+  // [web] With the user's own key nothing passes our server, so its safety rules run here.
+  const ask = (toSend, json) => askGroqDirectly({ apiKey: personalKey || apiKey, messages: toSend, jsonMode: json, temperature, maxTokens, timeoutMs });
+  return feature === 'talk' ? answerSafely({ messages, json: jsonMode, care, goals, ask }) : ask(messages, jsonMode);
+}
+
+async function askGroqDirectly({ apiKey, messages, jsonMode, temperature, maxTokens, timeoutMs }) {
+  const keyPool = await getGroqApiKeys(apiKey);
   if (keyPool.length === 0) {
     return { ok: false, badKey: true, detail: 'No valid Groq API key found.' };
   }
@@ -204,7 +214,9 @@ export async function callGroqChatRaw({
           tId = setTimeout(() => controller.abort(), timeoutMs);
           const body = { model: modelName, messages, temperature };
           if (tryJsonFormat) body.response_format = { type: 'json_object' };
-          if (maxTokens) body.max_tokens = maxTokens;
+          if (maxTokens) body.max_completion_tokens = maxTokens + 500; // hidden reasoning counts too
+          if (modelName.startsWith('openai/gpt-oss')) Object.assign(body, { reasoning_effort: 'low', include_reasoning: false });
+          if (modelName.startsWith('qwen/')) body.reasoning_effort = 'none';
 
           const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
             method: 'POST',

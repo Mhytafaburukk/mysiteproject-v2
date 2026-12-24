@@ -8,6 +8,7 @@ const { ApiError, clientIp, route } = require('./http');
 const { createAccountRouter } = require('./account');
 const { createAiRouter } = require('./ai');
 const { createAuth } = require('./auth');
+const { createBilling } = require('./billing');
 const { createChallenges } = require('./challenges');
 const { validateEmailAddress } = require('./emailValidator');
 const { createLimits } = require('./limits');
@@ -24,6 +25,7 @@ function createApp({ config, db, adminAuth, fetchImpl = fetch, validateEmail = v
   const json = express.json({ limit: '256kb' });
   const limits = createLimits({ db, secret: config.hashSecret, now });
   const auth = createAuth({ adminAuth });
+  const billing = createBilling({ db, adminAuth, config, auth, fetchImpl, now });
   const profiles = createProfiles({ db });
   const challenges = createChallenges({ db, config, limits, now, mailer: createMailer({ config, fetchImpl }) });
   const trials = createTrialStore({ getFirestore: () => db, trialLimit: Number(env.FREE_PRACTICE_TRIAL_LIMIT) || 4 });
@@ -45,10 +47,12 @@ function createApp({ config, db, adminAuth, fetchImpl = fetch, validateEmail = v
   app.get('/privacy', (_req, res) => res.sendFile(path.join(__dirname, '..', 'pages', 'privacy.html')));
   app.use('/assets/mascot', express.static(path.join(__dirname, '..', 'assets'), { index: false, maxAge: '1d' }));
 
-  app.use('/api/ai', createAiRouter({ db, config, auth, trials, fetchImpl, now, env })); // has its own body limits
+  app.post('/api/billing/webhook', ...billing.webhook); // checks the signature of the raw body
+  app.use('/api/ai', createAiRouter({ db, config, auth, billing, trials, fetchImpl, now, env })); // has its own body limits
   app.use('/api', json);
+  app.use('/api/billing', billing.router);
   app.use('/api/signup', createSignupRouter({ db, adminAuth, config, challenges, limits, validateEmail, now, onNewProfile: social.refreshCommunity }));
-  app.use('/api', createAccountRouter({ db, adminAuth, config, challenges, limits, validateEmail, auth, profiles, fetchImpl, now }));
+  app.use('/api', createAccountRouter({ db, adminAuth, config, challenges, limits, validateEmail, auth, billing, profiles, fetchImpl, now }));
   app.use('/api', social.router);
 
   // Open to visitors without an account, so it is limited per address and stores nothing but known events.

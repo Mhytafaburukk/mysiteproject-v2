@@ -18,6 +18,8 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
+import { useIsDesktop } from '../hooks/useWebLayout';
+import WordsPage from '../web/pages/WordsPage';
 import { useNav } from '../context/NavigationContext';
 import Header from '../components/Header';
 import ProBadge from '../components/ProBadge';
@@ -44,6 +46,7 @@ export default function WordListScreen({ initialSegment = 'words' }) {
   const { getWordList, nativeLang, learningLang, effectiveUiLang, t } = useLanguage();
   const { getPageTheme } = useTheme();
   const { navigate, screenParams } = useNav();
+  const isDesktop = useIsDesktop();
   const theme = getPageTheme('WordList');
 
   const [activeSegment, setActiveSegment] = useState(
@@ -444,6 +447,101 @@ export default function WordListScreen({ initialSegment = 'words' }) {
     );
   };
 
+  const pool = sentenceBuilderPool.length > 0 ? sentenceBuilderPool : levelAdaptedWords;
+  const curWord = pool[sbIdx % Math.max(1, pool.length)] || { learningWord: 'travel', nativeWord: 'seyahat' };
+  const wText = curWord.learningWord || curWord.enWord || curWord.word;
+  const mText = curWord.nativeWord || curWord.meaning || '';
+  const handleCheckSentence = async () => {
+    if (!sbInput.trim() || sbChecking) return;
+    setSbChecking(true);
+    try {
+      const evalRes = await AIService.evaluateUserSentence({
+        word: wText,
+        meaning: mText,
+        sentence: sbInput,
+        cefrLevel: aiProfile.cefr,
+        targetLang: effectiveUiLang || 'en',
+        learningLang: effectiveLearningLang,
+      });
+      setSbResult(evalRes);
+      recordStreakActivity?.('sentence')?.catch?.(() => {});
+      Storage.recordAiTelemetry(user?.username, {
+        activityCategory: 'improvement',
+        reportEntry: {
+          id: `sent_${Date.now()}`,
+          activityType: 'sentence',
+          scenarioTitle: effectiveUiLang === 'tr' ? `Cümle Kurma: "${wText}"` : `Sentence Builder: "${wText}"`,
+          level: aiProfile.cefr,
+          dateLabel: new Date().toLocaleDateString(),
+          fluencyScore: Number(evalRes?.score || 75),
+          grammarScore: Number(evalRes?.score || 75),
+          mistakes:
+            evalRes?.betterVersion && !evalRes?.isCorrect
+              ? [{ original: sbInput.trim(), corrected: evalRes.betterVersion, explanation: evalRes.feedback }]
+              : [],
+          aiCoachNote: evalRes?.feedback || '',
+        },
+      }).catch(() => {});
+    } finally {
+      setSbChecking(false);
+    }
+  };
+  const nextSentence = () => {
+    setSbIdx((prev) => prev + 1);
+    setSbInput('');
+    setSbResult(null);
+  };
+
+  const modals = (
+    <>
+      <LearnedWordsModal
+        visible={learnedModalVisible}
+        onClose={() => setLearnedModalVisible(false)}
+      />
+
+      <WordLookupModal
+        visible={lookupState.visible}
+        word={lookupState.word}
+        contextSentence={lookupState.context}
+        onClose={() => setLookupState({ visible: false, word: '', context: '' })}
+      />
+
+      <PlacementTestModal
+        visible={placementModalVisible}
+        nativeLang={nativeLang}
+        onClose={() => setPlacementModalVisible(false)}
+        onCompleted={async (res) => {
+          const saved = await Storage.setPlacementTestState(user?.username, res);
+          setPlacementState(saved);
+          updatePlacementCefr?.(saved?.cefr || res?.cefr || null);
+        }}
+        onOpenPro={(res) => {
+          navigate('Pro', { fromPlacement: true, placementResult: res });
+        }}
+      />
+    </>
+  );
+
+  if (isDesktop) {
+    return (
+      <>
+        <WordsPage
+          segment={screenParams?.segment || initialSegment || 'words'}
+          words={filteredWords} total={totalWords}
+          search={search} setSearch={setSearch} letters={ALPHABET} letter={selectedLetter} setLetter={setSelectedLetter}
+          filter={wordFilter} setFilter={(id) => { setWordFilter(id); if (id !== 'topic') setTopicGeneratedWords([]); }}
+          topic={{ value: aiPackTopic, set: setAiPackTopic, busy: aiPackBusy, generate: handleGenerateAiWordPack }}
+          examples={{ open: expandedExamples, map: examplesMap, loading: loadingExampleKey, toggle: handleToggleWordExamples }}
+          sentence={{ cefr: activeCefr, word: wText, meaning: mText, input: sbInput, setInput: setSbInput, busy: sbChecking, result: sbResult, check: handleCheckSentence, next: nextSentence }}
+          speechLang={effectiveLearningLang} levelTested={Boolean(placementState?.cefr)}
+          onLearned={() => setLearnedModalVisible(true)} onPlacement={() => setPlacementModalVisible(true)}
+          onWord={(word, context) => setLookupState({ visible: true, word, context })}
+        />
+        {modals}
+      </>
+    );
+  }
+
   return (
     <LinearGradient
       colors={theme.bg}
@@ -619,45 +717,6 @@ export default function WordListScreen({ initialSegment = 'words' }) {
         </View>
       ) : activeSegment === 'sentence' ? (
         (() => {
-          const pool = sentenceBuilderPool.length > 0 ? sentenceBuilderPool : levelAdaptedWords;
-          const curWord = pool[sbIdx % Math.max(1, pool.length)] || { learningWord: 'travel', nativeWord: 'seyahat' };
-          const wText = curWord.learningWord || curWord.enWord || curWord.word;
-          const mText = curWord.nativeWord || curWord.meaning || '';
-          const handleCheckSentence = async () => {
-            if (!sbInput.trim() || sbChecking) return;
-            setSbChecking(true);
-            try {
-              const evalRes = await AIService.evaluateUserSentence({
-                word: wText,
-                meaning: mText,
-                sentence: sbInput,
-                cefrLevel: aiProfile.cefr,
-                targetLang: effectiveUiLang || 'en',
-                learningLang: effectiveLearningLang,
-              });
-              setSbResult(evalRes);
-              recordStreakActivity?.('sentence')?.catch?.(() => {});
-              Storage.recordAiTelemetry(user?.username, {
-                activityCategory: 'improvement',
-                reportEntry: {
-                  id: `sent_${Date.now()}`,
-                  activityType: 'sentence',
-                  scenarioTitle: effectiveUiLang === 'tr' ? `Cümle Kurma: "${wText}"` : `Sentence Builder: "${wText}"`,
-                  level: aiProfile.cefr,
-                  dateLabel: new Date().toLocaleDateString(),
-                  fluencyScore: Number(evalRes?.score || 75),
-                  grammarScore: Number(evalRes?.score || 75),
-                  mistakes:
-                    evalRes?.betterVersion && !evalRes?.isCorrect
-                      ? [{ original: sbInput.trim(), corrected: evalRes.betterVersion, explanation: evalRes.feedback }]
-                      : [],
-                  aiCoachNote: evalRes?.feedback || '',
-                },
-              }).catch(() => {});
-            } finally {
-              setSbChecking(false);
-            }
-          };
           return (
             <ScrollView contentContainerStyle={{ padding: 16, gap: 12 }} showsVerticalScrollIndicator={false}>
               <View style={[styles.wordCard, { backgroundColor: theme.card, borderColor: theme.border, flexDirection: 'column', alignItems: 'stretch', gap: 10 }]}>
@@ -1008,31 +1067,7 @@ export default function WordListScreen({ initialSegment = 'words' }) {
         </>
       )}
 
-      <LearnedWordsModal
-        visible={learnedModalVisible}
-        onClose={() => setLearnedModalVisible(false)}
-      />
-
-      <WordLookupModal
-        visible={lookupState.visible}
-        word={lookupState.word}
-        contextSentence={lookupState.context}
-        onClose={() => setLookupState({ visible: false, word: '', context: '' })}
-      />
-
-      <PlacementTestModal
-        visible={placementModalVisible}
-        nativeLang={nativeLang}
-        onClose={() => setPlacementModalVisible(false)}
-        onCompleted={async (res) => {
-          const saved = await Storage.setPlacementTestState(user?.username, res);
-          setPlacementState(saved);
-          updatePlacementCefr?.(saved?.cefr || res?.cefr || null);
-        }}
-        onOpenPro={(res) => {
-          navigate('Pro', { fromPlacement: true, placementResult: res });
-        }}
-      />
+      {modals}
     </LinearGradient>
   );
 }

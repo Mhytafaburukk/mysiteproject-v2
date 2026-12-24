@@ -114,6 +114,9 @@ export async function callGroqChatViaProxy({
   maxTokens,
   timeoutMs = 22000,
   practiceTrialAction = '',
+  feature = '',
+  care = false, // [web] the conversation turned serious: no role, no limits
+  goals = [], // [web] open practice goals, judged by the server
 }) {
   const proxy = getAiProxyConfig();
   if (!proxy.enabled) return null;
@@ -134,6 +137,9 @@ export async function callGroqChatViaProxy({
         headers,
         body: JSON.stringify({
           messages,
+          feature,
+          ...(care ? { care: true } : {}),
+          ...(goals.length ? { goals } : {}),
           jsonMode,
           temperature,
           ...(maxTokens ? { max_tokens: maxTokens } : {}),
@@ -143,7 +149,8 @@ export async function callGroqChatViaProxy({
       clearTimeout(tId);
       reportNetworkTiming(Date.now() - startedAt, proxyRes.status >= 500);
       if (proxyRes.status === 401) return null;
-      if (isTransientNetworkError(proxyRes.status) && attempt === 0) {
+      // [web] 502 means that the server has already tried every model; asking again only makes people wait.
+      if (proxyRes.status !== 502 && isTransientNetworkError(proxyRes.status) && attempt === 0) {
         await new Promise((r) => setTimeout(r, 1200));
         continue;
       }
@@ -152,6 +159,8 @@ export async function callGroqChatViaProxy({
         return {
           ok: true,
           content: String(data.content).trim(),
+          support: Boolean(data.support),
+          ...(data.farewell !== undefined ? { farewell: Number(data.farewell) } : {}), // extra messages left to end the talk kindly
           ...(data.practiceTrial ? { practiceTrial: data.practiceTrial } : {}),
         };
       }
@@ -159,17 +168,18 @@ export async function callGroqChatViaProxy({
         const trialExhausted = data?.code === 'PRACTICE_TRIAL_EXCEEDED';
         return {
           ok: false,
+          support: Boolean(data?.support),
           quotaExceeded: true,
           trialExhausted,
           ...(data?.practiceTrial ? { practiceTrial: data.practiceTrial } : {}),
-          // [web] The server's own text may tell people to buy Pro, which the web does not sell.
           detail:
             (!/\bpro\b/i.test(data?.error || '') && data?.error) ||
-            'Günlük yapay zeka kullanım limitinize ulaştınız. Yarın devam edebilirsiniz. Pro web’de yakında.',
+            'Günlük yapay zeka kullanım limitinize ulaştınız. Yarın devam edebilirsiniz.',
         };
       }
       return {
         ok: false,
+        support: Boolean(data?.support),
         badKey: Boolean(data?.badKey),
         detail: data?.error || data?.detail || `HTTP ${proxyRes.status}`,
       };
@@ -201,6 +211,8 @@ export async function callGroqWhisperViaProxy({
   model = 'whisper-large-v3-turbo',
   timeoutMs = 24000,
   practiceTrialAction = '',
+  feature = '',
+  care = false, // [web] the conversation turned serious: no role, no limits
 }) {
   const proxy = getAiProxyConfig();
   if (!proxy.enabled) return null;
@@ -230,6 +242,8 @@ export async function callGroqWhisperViaProxy({
         headers,
         body: JSON.stringify({
           audioBase64: b64,
+          feature,
+          ...(care ? { care: true } : {}),
           mimeType,
           language,
           prompt,
@@ -264,7 +278,7 @@ export async function callGroqWhisperViaProxy({
           // [web] The server's own text may tell people to buy Pro, which the web does not sell.
           detail:
             (!/\bpro\b/i.test(data?.error || '') && data?.error) ||
-            'Günlük sesli pratik limitinize ulaştınız. Lütfen yarın tekrar deneyin. Pro web’de yakında.',
+            'Günlük sesli pratik limitinize ulaştınız. Lütfen yarın tekrar deneyin.',
         };
       }
       return { ok: false, detail: data?.error || data?.detail || `HTTP ${res.status}` };
@@ -279,28 +293,4 @@ export async function callGroqWhisperViaProxy({
     }
   }
   return { ok: false, networkError: true, detail: formatFriendlyNetworkError('', 'tr') };
-}
-
-export async function callGeminiViaProxy(body, model = 'gemini-2.5-flash', timeoutMs = 12000) {
-  const proxy = getAiProxyConfig();
-  if (!proxy.enabled) return null;
-  try {
-    const headers = await getAiProxyHeaders();
-    if (!headers.Authorization) return null;
-    const controller = new AbortController();
-    const tId = setTimeout(() => controller.abort(), timeoutMs);
-    const res = await fetch(`${proxy.url}/api/ai/gemini/generate`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ model, body }),
-      signal: controller.signal,
-    });
-    clearTimeout(tId);
-    if (res.ok) {
-      return await res.json();
-    }
-    return null;
-  } catch (_) {
-    return null;
-  }
 }

@@ -3,9 +3,12 @@ import React, { useEffect, useRef } from 'react';
 import { Animated, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
+import { useNav } from '../context/NavigationContext';
 import { startNativeClock, periodicSweep } from '../utils/smoothClock';
 
 export default function ProBadge({ label = 'PRO', small = false, onPress, style }) {
+  const nav = useNav();
+  const open = onPress || (() => nav?.navigate('Pro')); // [web] every Pro label leads to the Pro page
   const badgeClock = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
@@ -41,14 +44,11 @@ export default function ProBadge({ label = 'PRO', small = false, onPress, style 
     </View>
   );
 
-  if (onPress) {
-    return (
-      <TouchableOpacity onPress={onPress} activeOpacity={0.82}>
-        {content}
-      </TouchableOpacity>
-    );
-  }
-  return content;
+  return (
+    <TouchableOpacity accessibilityRole="link" onPress={open} activeOpacity={0.82}>
+      {content}
+    </TouchableOpacity>
+  );
 }
 
 const styles = StyleSheet.create({

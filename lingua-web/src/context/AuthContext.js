@@ -128,10 +128,22 @@ function normalizeStreakState(raw) {
   };
 }
 
+/** What the profile keeps from subscriptions/{uid}, which only the server writes. */
+function subscriptionFields(sub) {
+  return {
+    isPro: Boolean(sub.isPro) && (!sub.proExpiresAt || new Date(sub.proExpiresAt).getTime() > Date.now()),
+    proPlan: sub.proPlan || null,
+    proExpiresAt: sub.proExpiresAt || null,
+    proRenewsAt: sub.renewsAt || null,
+    proEndsAt: sub.endsAt || null,
+    proProvider: sub.provider || null,
+    subscriptionStatus: sub.status || 'none',
+  };
+}
+
 export const FREE_LIMITS = {
   MENTOR_DAILY: 15,
   FREE_TALK_DAILY: 5,
-  PRO_STREAK_FREEZES: 2,
   PRACTICE_TRIAL_TOTAL: 4,
 };
 
@@ -411,15 +423,21 @@ export const AuthProvider = ({ children }) => {
         const d = await FirebaseService.getUserInfo(activeName);
         if (!d || d.username !== activeName) return;
         const warn = d.adminWarning && typeof d.adminWarning === 'object' ? d.adminWarning : null;
+        // [web] Pro began, ended or was renewed while this page was open: read the subscription, otherwise not.
+        const known = await Storage.get(Storage.KEYS.USER, null);
+        const changed = Boolean(known?.isPro) !== Boolean(d.isPro) || (d.isPro && known?.proExpiresAt && new Date(known.proExpiresAt).getTime() < Date.now());
+        const sub = changed ? await Api.getSubscriptionStatus(d.firebaseUid || '') : null;
+        const fields = sub ? subscriptionFields(sub) : null;
         setUser((prev) => {
           if (!prev || prev.username !== activeName) return prev;
           const prevWarnId = prev.adminWarning?.id || '';
           const prevWarnAck = Boolean(prev.adminWarning?.acknowledged);
           const nextWarnId = warn?.id || '';
           const nextWarnAck = Boolean(warn?.acknowledged);
-          const nextPro = Boolean(d.isPro);
+          const nextPro = fields ? fields.isPro : Boolean(d.isPro);
           const nextHidden = Boolean(d.contentHidden);
           if (
+            !fields &&
             prevWarnId === nextWarnId &&
             prevWarnAck === nextWarnAck &&
             Boolean(prev.isPro) === nextPro &&
@@ -430,6 +448,7 @@ export const AuthProvider = ({ children }) => {
           const nextUser = {
             ...prev,
             adminWarning: warn,
+            ...(fields || {}),
             isPro: nextPro,
             contentHidden: nextHidden,
           };
@@ -727,6 +746,7 @@ export const AuthProvider = ({ children }) => {
                 ? info.proExpiresAt
                 : initialUser.proExpiresAt,
               subscriptionStatus: subDoc?.status || info?.subscriptionStatus || initialUser.subscriptionStatus || 'none',
+              ...(subDoc ? subscriptionFields(subDoc) : {}),
               streakFreezesLeft:
                 info?.streakFreezesLeft !== undefined
                   ? Number(info.streakFreezesLeft)
@@ -897,10 +917,7 @@ export const AuthProvider = ({ children }) => {
                 if (!prev || prev.username !== cleanName) return prev;
                 const nextU = {
                   ...prev,
-                  isPro: Boolean(subDoc.isPro),
-                  proPlan: subDoc.proPlan || null,
-                  proExpiresAt: subDoc.proExpiresAt || null,
-                  subscriptionStatus: subDoc.status || prev.subscriptionStatus || 'none',
+                  ...subscriptionFields(subDoc),
                 };
                 Storage.set(Storage.KEYS.USER, nextU).catch(() => {});
                 return nextU;
@@ -1537,20 +1554,12 @@ export const AuthProvider = ({ children }) => {
 
   const applyVerifiedSubscription = async (subData) => {
     if (!user || !subData) return { success: false };
-    const isActive =
-      Boolean(subData.isPro) &&
-      (!subData.proExpiresAt || new Date(subData.proExpiresAt).getTime() > Date.now());
-    const proPayload = {
-      isPro: isActive,
-      proPlan: subData.proPlan || null,
-      proExpiresAt: subData.proExpiresAt || null,
-      subscriptionStatus: subData.status || (isActive ? 'active' : 'none'),
-      streakFreezesLeft: isActive ? FREE_LIMITS.PRO_STREAK_FREEZES : 0,
-    };
-    const updatedUser = { ...user, ...proPayload };
-    setUser(updatedUser);
-    await Storage.set(Storage.KEYS.USER, updatedUser);
-    return { success: true, ...proPayload };
+    const fields = subscriptionFields(subData);
+    // The payment page asks several times, so only these fields may be replaced.
+    setUser((prev) => (prev && prev.username === user.username ? { ...prev, ...fields } : prev));
+    const stored = await Storage.get(Storage.KEYS.USER, null);
+    await Storage.set(Storage.KEYS.USER, { ...(stored?.username === user.username ? stored : user), ...fields });
+    return { success: true, ...fields };
   };
 
   const refreshSubscriptionStatus = async () => {
@@ -1561,16 +1570,6 @@ export const AuthProvider = ({ children }) => {
       return subDoc;
     }
     return null;
-  };
-
-  const toggleWeeklyReport = async (enabled) => {
-    if (!user) return { success: false };
-    const nextVal = Boolean(enabled);
-    const updatedUser = { ...user, weeklyReportEnabled: nextVal };
-    setUser(updatedUser);
-    await Storage.set(Storage.KEYS.USER, updatedUser);
-    await Api.updateProStatus(user.username, { weeklyReportEnabled: nextVal });
-    return { success: true, weeklyReportEnabled: nextVal };
   };
 
   const toggleCommunityVisibility = async (visible) => {
@@ -1665,7 +1664,6 @@ export const AuthProvider = ({ children }) => {
         consumeFreeTalkQuota,
         applyVerifiedSubscription,
         refreshSubscriptionStatus,
-        toggleWeeklyReport,
         toggleCommunityVisibility,
         aiConsentEnabled,
         toggleAiConsent,

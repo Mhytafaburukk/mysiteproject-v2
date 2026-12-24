@@ -56,6 +56,10 @@ const formatAudioDuration = (sec = 0) => {
   return `${m}:${rem < 10 ? '0' : ''}${rem}`;
 };
 
+import { useIsDesktop } from '../hooks/useWebLayout';
+import CameraDialog from '../web/CameraDialog';
+import ConversationPane from '../web/pages/ConversationPane';
+
 const REPORT_REASONS = [
   { id: 'spam', label: 'Spam veya istenmeyen reklam' },
   { id: 'harassment', label: 'Taciz veya hakaret içeren dil' },
@@ -67,7 +71,7 @@ const REPORT_REASONS = [
   { id: 'other', label: 'Diğer' },
 ];
 
-export default function DirectMessageScreen() {
+export default function DirectMessageScreen({ onLatest } = {}) {
   const { user, isPro } = useAuth();
   const { t, nativeLang, effectiveUiLang } = useLanguage();
   const { getPageTheme } = useTheme();
@@ -76,6 +80,8 @@ export default function DirectMessageScreen() {
   const { screenParams, navigate, goBack } = useNav();
   const insets = useSafeAreaInsets();
   const partner = screenParams?.partner || 'User';
+  const isDesktop = useIsDesktop(); // [web]
+  const [cameraOpen, setCameraOpen] = useState(false);
 
   const [messages, setMessages] = useState([]);
   const [visibleCount, setVisibleCount] = useState(25);
@@ -191,6 +197,12 @@ export default function DirectMessageScreen() {
       mediaLoadingIdsRef.current.delete(msgId);
     }
   };
+
+  // [web] The list beside the chat shows the newest message without another database read.
+  useEffect(() => {
+    const newest = messages[messages.length - 1];
+    if (newest && !loading) onLatest?.(partner, newest);
+  }, [messages, loading]);
 
   const hydrateRecentMedia = (list = []) => {
     const missing = (list || [])
@@ -964,6 +976,56 @@ export default function DirectMessageScreen() {
     navigate('OtherProfile', { targetUsername: partner });
   };
 
+  const handleTranscribeAudio = async (item, msgId) => {
+    if (audioTranscriptMap[msgId] || transcribingAudioId === msgId) return;
+    setTranscribingAudioId(msgId);
+    try {
+      const mediaUri = item.mediaData || (await ensureMessageMedia(item));
+      if (!mediaUri) return;
+      const res = await AIService.transcribeAudio(mediaUri);
+      if (res?.ok && res?.transcript) setAudioTranscriptMap((p) => ({ ...p, [msgId]: res.transcript }));
+    } catch (_) {
+    } finally {
+      setTranscribingAudioId(null);
+    }
+  };
+
+  const handleTranslateAudio = async (item, msgId) => {
+    if (audioTranslatedMap[msgId] || translatingAudioId === msgId) return;
+    setTranslatingAudioId(msgId);
+    try {
+      let sourceText = audioTranscriptMap[msgId];
+      if (!sourceText) {
+        const mediaUri = item.mediaData || (await ensureMessageMedia(item));
+        if (!mediaUri) return;
+        const stt = await AIService.transcribeAudio(mediaUri);
+        if (stt?.ok && stt?.transcript) {
+          sourceText = stt.transcript;
+          setAudioTranscriptMap((p) => ({ ...p, [msgId]: sourceText }));
+        }
+      }
+      if (sourceText) {
+        const trRes = await AIService.translateText({ text: sourceText, targetLang: nativeLang || 'tr' });
+        if (trRes?.ok && trRes?.translation) setAudioTranslatedMap((p) => ({ ...p, [msgId]: trRes.translation }));
+      }
+    } catch (_) {
+    } finally {
+      setTranslatingAudioId(null);
+    }
+  };
+
+  const handleTranslateText = async (item, msgId) => {
+    if (translatedMap[msgId] || translatingId === msgId) return;
+    setTranslatingId(msgId);
+    try {
+      const res = await AIService.translateText({ text: item.content, targetLang: nativeLang || 'tr' });
+      if (res?.ok && res?.translation) setTranslatedMap((p) => ({ ...p, [msgId]: res.translation }));
+    } catch (_) {
+    } finally {
+      setTranslatingId(null);
+    }
+  };
+
   const renderMessage = ({ item }) => {
     const myName = user?.username || 'User';
     const isMe = item.sender === myName;
@@ -1087,21 +1149,7 @@ export default function DirectMessageScreen() {
                   <View style={styles.compactFooterActionRow}>
                     <TouchableOpacity
                       activeOpacity={0.8}
-                      onPress={async () => {
-                        if (audioTranscriptMap[msgId] || transcribingAudioId === msgId) return;
-                        setTranscribingAudioId(msgId);
-                        try {
-                          const mediaUri = item.mediaData || (await ensureMessageMedia(item));
-                          if (!mediaUri) return;
-                          const res = await AIService.transcribeAudio(mediaUri);
-                          if (res?.ok && res?.transcript) {
-                            setAudioTranscriptMap((p) => ({ ...p, [msgId]: res.transcript }));
-                          }
-                        } catch (_) {
-                        } finally {
-                          setTranscribingAudioId(null);
-                        }
-                      }}
+                      onPress={() => handleTranscribeAudio(item, msgId)}
                       style={[
                         styles.subtleActionChip,
                         isMe
@@ -1125,34 +1173,7 @@ export default function DirectMessageScreen() {
 
                     <TouchableOpacity
                       activeOpacity={0.8}
-                      onPress={async () => {
-                        if (audioTranslatedMap[msgId] || translatingAudioId === msgId) return;
-                        setTranslatingAudioId(msgId);
-                        try {
-                          let sourceText = audioTranscriptMap[msgId];
-                          if (!sourceText) {
-                            const mediaUri = item.mediaData || (await ensureMessageMedia(item));
-                            if (!mediaUri) return;
-                            const stt = await AIService.transcribeAudio(mediaUri);
-                            if (stt?.ok && stt?.transcript) {
-                              sourceText = stt.transcript;
-                              setAudioTranscriptMap((p) => ({ ...p, [msgId]: sourceText }));
-                            }
-                          }
-                          if (sourceText) {
-                            const trRes = await AIService.translateText({
-                              text: sourceText,
-                              targetLang: nativeLang || 'tr',
-                            });
-                            if (trRes?.ok && trRes?.translation) {
-                              setAudioTranslatedMap((p) => ({ ...p, [msgId]: trRes.translation }));
-                            }
-                          }
-                        } catch (_) {
-                        } finally {
-                          setTranslatingAudioId(null);
-                        }
-                      }}
+                      onPress={() => handleTranslateAudio(item, msgId)}
                       style={[
                         styles.subtleActionChip,
                         isMe
@@ -1254,22 +1275,7 @@ export default function DirectMessageScreen() {
                     <View style={styles.compactFooterActionRow}>
                       <TouchableOpacity
                         activeOpacity={0.8}
-                        onPress={async () => {
-                          if (translatedMap[msgId] || translatingId === msgId) return;
-                          setTranslatingId(msgId);
-                          try {
-                            const res = await AIService.translateText({
-                              text: item.content,
-                              targetLang: nativeLang || 'tr',
-                            });
-                            if (res?.ok && res?.translation) {
-                              setTranslatedMap((p) => ({ ...p, [msgId]: res.translation }));
-                            }
-                          } catch (_) {
-                          } finally {
-                            setTranslatingId(null);
-                          }
-                        }}
+                        onPress={() => handleTranslateText(item, msgId)}
                         style={styles.subtleInlineAction}
                       >
                         <Ionicons name="language-outline" size={11} color={theme.textSecondary} />
@@ -1360,6 +1366,52 @@ export default function DirectMessageScreen() {
     partnerPresence.lastActiveAt > 0 &&
     nowTick - partnerPresence.lastActiveAt < 90000
   );
+
+  const alertWindow = (
+    <ModernAlertModal
+      visible={alertModal.visible}
+      title={alertModal.title}
+      message={alertModal.message}
+      icon={alertModal.icon}
+      iconColor={alertModal.iconColor}
+      confirmText="OK"
+      onConfirm={() => setAlertModal((s) => ({ ...s, visible: false }))}
+    />
+  );
+  const lookupWindow = (
+    <WordLookupModal
+      visible={lookupState.visible}
+      word={lookupState.word}
+      contextSentence={lookupState.context}
+      onClose={() => setLookupState({ visible: false, word: '', context: '' })}
+    />
+  );
+
+  if (isDesktop) {
+    const sendFile = async (file) => { if (!sending && !isPartnerBlocked) await sendImageBase64(await ImagePicker.imageFromFile(file)); };
+    return (
+      <>
+        <ConversationPane
+          {...{ partner, partnerInfo, messages, visibleCount, loading, sending, isPro, nativeLang }}
+          me={user?.username || 'User'} online={isPartnerOnline} onReload={loadChatMessages} onOlder={() => setVisibleCount((n) => Math.min(messages.length, n + 25))}
+          text={inputText} onText={setInputText} onSend={handleSend} onLookup={(word, context) => setLookupState({ visible: true, word, context })}
+          photo={previewImageUri} onPhotoClose={() => setPreviewImageUri(null)} onGallery={handleLaunchGallery} onCamera={() => setCameraOpen(true)} onPhotoFile={sendFile}
+          onPhotoOpen={async (item) => { const uri = item.mediaData || (await ensureMessageMedia(item)); if (uri) setPreviewImageUri(uri); }}
+          playingId={playingMsgId} onPlay={handlePlayAudioMsg} transcripts={audioTranscriptMap} audioTranslations={audioTranslatedMap} translations={translatedMap}
+          transcribingId={transcribingAudioId} translatingAudioId={translatingAudioId} translatingId={translatingId}
+          onTranscribe={handleTranscribeAudio} onTranslateAudio={handleTranslateAudio} onTranslate={handleTranslateText}
+          recording={isRecordingVoice} seconds={recordingSeconds} onVoiceStart={handleStartVoice} onVoiceCancel={handleCancelVoice} onVoiceSend={() => handleSendVoice()}
+          support={{ mode: supportModeType, onMode: setSupportModeType, busy: supportBusy, canClone: isVoiceClonePilotPair, cloneReady: voiceboxAvailable, onOpen: () => refreshVoiceboxAvailability(true) }}
+          blocked={isPartnerBlocked} onBlock={handleToggleBlockPartner}
+          report={{ onOpen: () => setReportModalVisible(true), form: { open: reportModalVisible, reasons: REPORT_REASONS, reason: selectedReportReason, onReason: setSelectedReportReason, note: reportNote, onNote: setReportNote, busy: reportingBusy, onSubmit: handleSubmitReport, onClose: () => setReportModalVisible(false) } }}
+          voicePicker={isPro && isVoiceClonePilotPair ? <ListeningVoicePicker partnerUsername={partner} variant="chip" /> : null}
+        />
+        <CameraDialog open={cameraOpen} onClose={() => setCameraOpen(false)} onPhoto={sendFile} />
+        {lookupWindow}
+        {alertWindow}
+      </>
+    );
+  }
 
   return (
     <LinearGradient colors={theme.bg} style={styles.container}>
@@ -1875,12 +1927,7 @@ export default function DirectMessageScreen() {
         </TouchableOpacity>
       </Modal>
 
-      <WordLookupModal
-        visible={lookupState.visible}
-        word={lookupState.word}
-        contextSentence={lookupState.context}
-        onClose={() => setLookupState({ visible: false, word: '', context: '' })}
-      />
+      {lookupWindow}
 
       <SpotlightOverlay
         visible={dmSpotVisible}
@@ -2051,15 +2098,7 @@ export default function DirectMessageScreen() {
         </View>
       </Modal>
 
-      <ModernAlertModal
-        visible={alertModal.visible}
-        title={alertModal.title}
-        message={alertModal.message}
-        icon={alertModal.icon}
-        iconColor={alertModal.iconColor}
-        confirmText="OK"
-        onConfirm={() => setAlertModal((s) => ({ ...s, visible: false }))}
-      />
+      {alertWindow}
       </KeyboardAvoidingView>
     </LinearGradient>
   );

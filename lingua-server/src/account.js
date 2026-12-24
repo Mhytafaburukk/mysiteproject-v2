@@ -8,7 +8,7 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 // Short passwords of old accounts are stored in Firebase in this padded form.
 const firebasePassword = (raw) => (raw.length >= 6 ? raw : `lingua_${raw}_auth`);
 
-function createAccountRouter({ db, adminAuth, config, challenges, limits, validateEmail, auth, profiles, fetchImpl, now }) {
+function createAccountRouter({ db, adminAuth, config, challenges, limits, validateEmail, auth, billing, profiles, fetchImpl, now }) {
   const router = express.Router();
   const privateRef = (uid) => db.collection('users_private').doc(uid);
 
@@ -130,6 +130,8 @@ function createAccountRouter({ db, adminAuth, config, challenges, limits, valida
   // Everything is looked up by the caller's uid; a username in the request is ignored.
   router.delete('/account', auth.requireSession, route(async (req, res) => {
     const { uid } = req;
+    // First of all: nobody may keep paying for an account that is gone.
+    const canceledSubscriptions = await billing.closeAccount(uid);
     const by = (col, field) => db.collection(col).where(field, '==', uid);
     const summary = {
       profiles: await deleteAll(by('users', 'firebaseUid')),
@@ -138,10 +140,11 @@ function createAccountRouter({ db, adminAuth, config, challenges, limits, valida
     };
     await deleteAll(by('email_challenges', 'uid'));
     await deleteAll(by('usernames', 'uid'));
+    await billing.forget(uid);
     for (const col of ['users_private', 'fsrs_decks', 'subscriptions', 'moderation', 'ai_trials']) await db.collection(col).doc(uid).delete();
     await adminAuth.deleteUser(uid).catch((err) => { if (err?.code !== 'auth/user-not-found') throw err; });
     profiles.forget(uid);
-    logger.info('account_deleted', { uid, ...summary });
+    logger.info('account_deleted', { uid, canceledSubscriptions, ...summary });
     res.json({ ok: true, deleted: true, message: 'Hesabınız ve tüm verileriniz kalıcı olarak silindi.' });
   }));
 

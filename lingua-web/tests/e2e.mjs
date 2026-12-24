@@ -46,6 +46,8 @@ const messages = [{
 }];
 const calls = [];
 let quotaExhausted = false;
+const billing = {}; // { on, doc, onCancel, onKeep }: what the billing routes and subscriptions/{uid} say
+const ai = {}; // { down } or { answer } changes what the AI route says
 
 const enc = (v) => {
   if (v === null || v === undefined) return { nullValue: null };
@@ -128,23 +130,35 @@ function backend(method, url, body, headers = {}) {
       return [200, toDoc(col, data.id, data)];
     }
     if (col === 'users' && id && method === 'GET') return users[id] ? [200, toDoc(col, id, users[id])] : [404, {}];
+    if (col === 'subscriptions' && method === 'GET' && billing.doc) return [200, toDoc(col, id, billing.doc)];
     if (method === 'GET') return id ? [404, {}] : [200, { documents: [] }];
     return [200, toDoc(col, id || 'x', {})];
   }
   const reply = JSON.stringify({ reply: 'Sure! What would you like to order today?', completedTaskIds: [], allTasksCompleted: false, userMistakes: [], userTranscript: 'hello there' });
   if (u.host === 'api.groq.com') {
-    if (u.pathname.endsWith('/models')) return [200, { data: [{ id: 'llama-3.3-70b-versatile' }] }];
+    if (u.pathname.endsWith('/models')) return [200, { data: [{ id: 'openai/gpt-oss-120b' }] }];
     if (u.pathname.endsWith('/transcriptions')) return [200, { text: 'hello there', language: 'english' }];
     if (u.pathname.endsWith('/completions')) return [200, { choices: [{ message: { content: json?.response_format ? reply : 'Groq says hi!' } }] }];
     return [404, {}];
   }
   if (u.host === 'linguaweb.onrender.com') {
+    if (u.pathname === '/api/ai/groq/chat' && ai.over) return [429, { ok: false, code: 'PRACTICE_TRIAL_EXCEEDED', error: 'x', practiceTrial: { used: 4, limit: 4, remaining: 0, exhausted: true } }];
+    if (u.pathname === '/api/ai/groq/chat' && ai.care && json?.care) return [200, { ok: true, support: true, content: JSON.stringify({ reply: ai.care, needsSupport: true }) }];
+    if (u.pathname === '/api/ai/groq/chat' && ai.down) return [502, { ok: false, code: 'AI_UNAVAILABLE', error: 'x' }];
+    if (u.pathname === '/api/ai/groq/chat' && ai.answer) return [200, { ok: true, content: JSON.stringify(ai.answer), ...(ai.farewell !== undefined ? { farewell: ai.farewell } : {}), practiceTrial: { used: (ai.used = (ai.used || 0) + 1), limit: 4, remaining: 4 - ai.used } }];
     if (u.pathname === '/api/ai/groq/chat') return [200, { ok: true, content: reply, text: reply, choices: [{ message: { content: reply } }] }];
     if (u.pathname === '/api/auth/login-email') return json.username === ME && json.password === PASSWORD ? [200, { ok: true, email: 'web@test.dev' }] : [401, { ok: false, error: 'Kullanıcı adı/e-posta veya şifre hatalı.' }];
     if (u.pathname === '/api/community/users') return [200, { ok: true, users: Object.values(users) }];
     if (u.pathname === '/api/dm/signal') return [200, { ok: true, pairTs: 0, userTs: 0, serverNow: Date.now() }];
     if (u.pathname === '/api/ai/groq/whisper') return [200, { ok: true, text: 'hello there', language: 'english' }];
     if (u.pathname === '/api/ai/trial-status') return [200, { ok: true, used: 0, limit: 4, exhausted: false }];
+    if (u.pathname === '/api/billing/plans') {
+      const proDaily = { chat: 300, whisper: 100 };
+      return [200, billing.on ? { ok: true, available: true, test: true, clientToken: 'test_x', proDaily, plans: [{ id: 'month', total: '€4.99', amount: 499 }, { id: 'year', total: '€39.99', amount: 3999 }] } : { ok: true, available: false, proDaily }];
+    }
+    if (u.pathname === '/api/billing/checkout') return [200, { ok: true, transactionId: 'txn_test' }];
+    if (u.pathname === '/api/billing/cancel') { billing.onCancel?.(); return [200, { ok: true }]; }
+    if (u.pathname === '/api/billing/keep') { billing.onKeep?.(); return [200, { ok: true }]; }
     if (u.pathname === '/health') return [200, { ok: true }];
     return [404, { ok: false }];
   }
@@ -230,6 +244,8 @@ ws.addEventListener('message', async ({ data }) => {
       calls.push({ method: request.method, host: 'linguaweb.onrender.com', path: new URL(request.url).pathname, body });
       return send('Fetch.continueRequest', { requestId, url: request.url.replace('https://linguaweb.onrender.com', api.url) }).catch(() => {});
     }
+    // IMAGES=1: public pictures (Unsplash, avatars) are loaded, for screenshots people look at.
+    if (process.env.IMAGES && ['images.unsplash.com', 'api.dicebear.com'].includes(new URL(request.url).host)) return send('Fetch.continueRequest', { requestId }).catch(() => {});
     const reply = backend(request.method, request.url, body, request.headers);
     if (!reply) { external.add(new URL(request.url).host); return send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }).catch(() => {}); }
     return send('Fetch.fulfillRequest', {
@@ -282,7 +298,7 @@ try {
   await import(`./${process.argv[3] || 'e2e.steps.mjs'}`).then((m) => m.default({
     accounts, api, emulator, mails,
     ME, PEER, PAIR, PASSWORD, users, messages, calls, errors, external, missing, mobile, origin, sleep,
-    setQuota: (v) => { quotaExhausted = v; }, send, size, js, shot, until, has, click, clickAt, byText, type, open, ok, step,
+    ai, billing, setQuota: (v) => { quotaExhausted = v; }, send, size, js, shot, until, has, click, clickAt, byText, type, open, ok, step,
   }));
 } catch (err) {
   failed = true;

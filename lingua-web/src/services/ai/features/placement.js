@@ -89,7 +89,7 @@ export const placementFeatures = {
 
     // 2A. Önce Groq Whisper (proxy aktifse sunucu üzerinden, gerekirse direkt anahtar havuzu)
     if (proxy.enabled) {
-      const proxyStt = await this._callGroqWhisperViaProxy({ audioUri, mimeType, language: 'en' });
+      const proxyStt = await this._callGroqWhisperViaProxy({ feature: 'placement', audioUri, mimeType, language: 'en' });
       if (proxyStt?.ok && proxyStt.text) {
         transcript = proxyStt.text;
       }
@@ -314,14 +314,14 @@ Respond ONLY with valid JSON:
   "examinerReply": "..."
 }`;
 
-    if (userKey && userKey.startsWith('gsk_')) {
+    {
       try {
-        const gChat = await this._callGroqChatRaw({
+        const gChat = await this._callGroqChatRaw({ feature: 'placement',
           apiKey: userKey,
           messages: [{ role: 'user', content: evalPrompt }],
           jsonMode: true,
           temperature: 0.3,
-          timeoutMs: 8500,
+          timeoutMs: 20000,
         });
         if (gChat.ok && gChat.content) {
           const parsed = JSON.parse(gChat.content);
@@ -358,52 +358,6 @@ Respond ONLY with valid JSON:
         }
       } catch (_) { }
     }
-
-    try {
-      const url = `https://text.pollinations.ai/${encodeURIComponent(evalPrompt)}?model=openai&json=true&seed=${Math.floor(Math.random() * 99999)}`;
-      const controller = new AbortController();
-      const tId = setTimeout(() => controller.abort(), 6000);
-      const res = await fetch(url, { signal: controller.signal });
-      clearTimeout(tId);
-      if (res.ok) {
-        const raw = await res.text();
-        const f = raw.indexOf('{');
-        const l = raw.lastIndexOf('}');
-        if (f !== -1 && l > f) {
-          const parsed = JSON.parse(raw.slice(f, l + 1));
-          if (parsed?.examinerReply) {
-            return {
-              silent: false,
-              transcript,
-              accentScore: Number(parsed.accentScore || 68),
-              pronunciationScore: Number(parsed.accentScore || 68),
-              grammarScore: Number(parsed.grammarScore || 65),
-              fluencyScore: Number(parsed.fluencyScore || 66),
-              overallScore: Math.round(
-                (Number(parsed.accentScore || 68) + Number(parsed.grammarScore || 65) + Number(parsed.fluencyScore || 66)) / 3
-              ),
-              detectedCefr: parsed.detectedCefr || 'B1',
-              cefrEstimate: parsed.detectedCefr || 'B1',
-              correctedSentence: parsed.correctedSentence || transcript,
-              feedback: parsed.grammarFeedback || 'Good spoken response.',
-              examinerReply: parsed.examinerReply,
-              mistakes:
-                parsed.correctedSentence &&
-                parsed.correctedSentence.trim().toLowerCase() !== transcript.trim().toLowerCase()
-                  ? [
-                      {
-                        category: Number(parsed.accentScore || 70) < Number(parsed.grammarScore || 70) ? 'pronunciation' : 'fluency',
-                        original: transcript,
-                        corrected: parsed.correctedSentence,
-                        explanation: parsed.grammarFeedback || 'Konuşma akıcılığı ve telaffuz iyileştirmesi.',
-                      },
-                    ]
-                  : [],
-            };
-          }
-        }
-      }
-    } catch (_) { }
 
     // Yerel deterministik gramer/uzunluk/aksan analizi fallback (yalnızca gerçek transcript varsa çalışır)
     const wordLen = spokenWords.length;
@@ -524,36 +478,20 @@ Respond ONLY with valid JSON:
   ]
 }`;
 
-    if (userKey && userKey.startsWith('gsk_')) {
+    {
       try {
-        const gRes = await this._callGroqChatRaw({
+        const gRes = await this._callGroqChatRaw({ feature: 'coach',
           apiKey: userKey,
           messages: [{ role: 'user', content: prompt }],
           jsonMode: true,
           temperature: 0.85,
-          timeoutMs: 8500,
+          timeoutMs: 20000,
         });
         if (gRes.ok && gRes.content) {
           return JSON.parse(gRes.content);
         }
       } catch (_) { }
     }
-
-    try {
-      const url = `https://text.pollinations.ai/${encodeURIComponent(prompt)}?model=openai&json=true&seed=${Math.floor(Math.random() * 999999)}`;
-      const controller = new AbortController();
-      const tId = setTimeout(() => controller.abort(), 5500);
-      const res = await fetch(url, { signal: controller.signal });
-      clearTimeout(tId);
-      if (res.ok) {
-        const raw = await res.text();
-        const f = raw.indexOf('{');
-        const l = raw.lastIndexOf('}');
-        if (f !== -1 && l > f) {
-          return JSON.parse(raw.slice(f, l + 1));
-        }
-      }
-    } catch (_) { }
 
     return null;
   },
@@ -677,7 +615,7 @@ Counts: 6 "adaptive" (distributed ONLY in [${allowedLevels.join(',')}], with "__
     };
 
     try {
-      const gRes = await this._callGroqChatRaw({
+      const gRes = await this._callGroqChatRaw({ feature: 'placement',
         messages: [{ role: 'user', content: prompt }],
         jsonMode: true,
         temperature: 0.9,
@@ -799,7 +737,7 @@ Respond ONLY with valid JSON:
     try {
       const userKey = await this.getGroqApiKey();
       if (userKey && userKey.startsWith('gsk_')) {
-        const gRes = await this._callGroqChatRaw({
+        const gRes = await this._callGroqChatRaw({ feature: 'placement',
           apiKey: userKey,
           messages: [{ role: 'user', content: prompt }],
           jsonMode: true,
@@ -838,19 +776,6 @@ Respond ONLY with valid JSON:
           const parsed = parseAndValidate(extractJsonObj(txt));
           if (parsed) return parsed;
         }
-      }
-    } catch (_) { }
-
-    try {
-      const url = `https://text.pollinations.ai/${encodeURIComponent(prompt)}?model=openai&json=true&seed=${Math.floor(Math.random() * 999999)}`;
-      const controller = new AbortController();
-      const tId = setTimeout(() => controller.abort(), 9000);
-      const res = await fetch(url, { signal: controller.signal });
-      clearTimeout(tId);
-      if (res.ok) {
-        const raw = await res.text();
-        const parsed = parseAndValidate(extractJsonObj(raw));
-        if (parsed) return parsed;
       }
     } catch (_) { }
 
@@ -976,7 +901,7 @@ Counts: 6 "adaptive" (distributed ONLY in [${allowedLevels.join(',')}], with "__
     };
 
     try {
-      const gRes = await this._callGroqChatRaw({
+      const gRes = await this._callGroqChatRaw({ feature: 'placement',
         messages: [{ role: 'user', content: prompt }],
         jsonMode: true,
         temperature: 0.9,
@@ -1063,7 +988,7 @@ Return ONLY valid JSON:
       fallback: fallbackResult,
       maxRetries: 1,
       callFn: (attempt, prevErr) =>
-        this._callGroqChatRaw({
+        this._callGroqChatRaw({ feature: 'placement',
           messages: [{ role: 'user', content: attempt > 0 ? `${prompt}\nFix JSON error: ${prevErr}` : prompt }],
           jsonMode: true,
           temperature: 0.25,

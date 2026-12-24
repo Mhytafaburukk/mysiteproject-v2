@@ -16,6 +16,8 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
+import { useIsDesktop } from '../hooks/useWebLayout';
+import QuizView from '../web/pages/QuizView';
 import { useNav } from '../context/NavigationContext';
 import Header from '../components/Header';
 import TappableText from '../components/TappableText';
@@ -55,6 +57,7 @@ export default function WordQuizScreen({ embedded = false }) {
   const { getPageTheme } = useTheme();
   const { screenParams, resetTo, navigate } = useNav();
   const theme = getPageTheme('WordQuiz');
+  const isDesktop = useIsDesktop();
 
   const practiceSource = screenParams?.practiceSource;
   const savedDeck = useMemo(() => {
@@ -815,6 +818,60 @@ export default function WordQuizScreen({ embedded = false }) {
 
   const canShowCard = quizMode === 'ai' && !isSavedMode ? Boolean(aiSentence) : Boolean(currentWord);
 
+  const finishEarly = () => {
+    setSessionComplete(true);
+    if (correctCount > 0 && recordStreakActivity) recordStreakActivity('quiz');
+  };
+
+  const modals = (
+    <>
+      <WordLookupModal
+        visible={lookupState.visible}
+        word={lookupState.word}
+        contextSentence={lookupState.context}
+        fallbackMeaning={lookupState.fallbackMeaning}
+        saveOnlyMode={true}
+        apiKey={userGroqKey}
+        onClose={() => setLookupState((prev) => ({ ...prev, visible: false }))}
+      />
+
+      <AdInterstitialModal
+        visible={showAdModal && !isStreakModalOpen}
+        isPro={isPro}
+        onClose={() => setShowAdModal(false)}
+        onUpgradePro={() => {
+          setShowAdModal(false);
+          navigate('Pro');
+        }}
+      />
+    </>
+  );
+
+  if (isDesktop) {
+    const gap = quizMode === 'ai' && !isSavedMode;
+    return (
+      <>
+        <QuizView
+          deck={isLearnedDeck ? t('learnedPracticeBadge') : isSavedMode ? t('savedPracticeBadge') : ''}
+          mode={quizMode} onMode={setQuizMode} gap={gap} ready={canShowCard} loadingAi={loadingAiWords && !isSavedMode}
+          index={questionIndex} total={totalQuestions} correct={correctCount} fresh={newMasteredCount} streak={streak}
+          prompt={isRev ? classicNativeWord : classicLearningWord} sentence={aiSentence} isAi={gap ? aiSentence?.isAiGenerated : currentWord?.isAiGenerated}
+          options={options} selected={selectedOption} answered={isAnswered} status={lastAnswerStatus} onSelect={handleSelectOption} onNext={handleNextStep}
+          canSave={gap ? isAnswered : !isRev || isAnswered} saved={gap ? gapTargetSaved : classicSaved} saving={savingGapWord} onSave={gap ? handleToggleGapTargetSave : handleToggleClassicSave}
+          onSpeak={gap
+            ? () => speakWord(isAnswered ? aiSentence?.completedText : (aiSentence?.text || '').replace('_____', 'blah blah'), 'en')
+            : !isRev && (() => speakWord(classicLearningWord, isSavedMode ? (currentWord.sourceLang || 'auto') : effectiveLearningLang))}
+          onLookup={(word) => (gap
+            ? openWordLookup(word, aiSentence?.completedText || aiSentence?.text || '')
+            : openWordLookup(word, word, word === classicLearningWord ? classicNativeWord : ''))}
+          done={sessionComplete} accuracy={accuracyPct} mistakes={wrongAnswers} isSaved={isSavedWord} onToggleSaved={toggleSavedWord}
+          onFinish={finishEarly} onAgain={() => startNewSession()} isPro={isPro}
+        />
+        {modals}
+      </>
+    );
+  }
+
   return (
     <LinearGradient
       colors={embedded ? ['transparent', 'transparent', 'transparent'] : theme.bg}
@@ -1357,25 +1414,7 @@ export default function WordQuizScreen({ embedded = false }) {
         </View>
       )}
 
-      <WordLookupModal
-        visible={lookupState.visible}
-        word={lookupState.word}
-        contextSentence={lookupState.context}
-        fallbackMeaning={lookupState.fallbackMeaning}
-        saveOnlyMode={true}
-        apiKey={userGroqKey}
-        onClose={() => setLookupState((prev) => ({ ...prev, visible: false }))}
-      />
-
-      <AdInterstitialModal
-        visible={showAdModal && !isStreakModalOpen}
-        isPro={isPro}
-        onClose={() => setShowAdModal(false)}
-        onUpgradePro={() => {
-          setShowAdModal(false);
-          navigate('Pro');
-        }}
-      />
+      {modals}
     </LinearGradient>
   );
 }

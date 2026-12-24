@@ -18,6 +18,9 @@ import { useTheme } from '../context/ThemeContext';
 import { useNav } from '../context/NavigationContext';
 import LanguageModal from '../components/LanguageModal';
 import ProBadge from '../components/ProBadge';
+import useInbox from '../hooks/useInbox';
+import { useIsDesktop } from '../hooks/useWebLayout';
+import PanelPage from '../web/pages/PanelPage';
 import LanguageToggle from '../components/LanguageToggle';
 import ProAuraBackground from '../components/ProAuraBackground';
 import PlacementTestModal from '../components/PlacementTestModal';
@@ -63,6 +66,7 @@ export default function DashboardScreen() {
   const { getPageTheme } = useTheme();
   const theme = getPageTheme('Dashboard');
   const { navigate, tabTourDone } = useNav();
+  const isDesktop = useIsDesktop();
 
   const pairStripRef = useRef(null);
   const langToggleRef = useRef(null);
@@ -119,7 +123,7 @@ export default function DashboardScreen() {
 
   const [langModalVisible, setLangModalVisible] = useState(false);
   const [notifModalVisible, setNotifModalVisible] = useState(false);
-  const [inboxItems, setInboxItems] = useState([]);
+  const { items: inboxItems } = useInbox(!isDesktop); // [web] the navigation bar loads it on desktop
   const [quickPlacementVisible, setQuickPlacementVisible] = useState(false);
   const [matchedUsers, setMatchedUsers] = useState([]);
   const [loadingUsers, setLoadingUsers] = useState(false);
@@ -163,48 +167,6 @@ export default function DashboardScreen() {
       active = false;
     };
   }, [user?.username]);
-
-  useEffect(() => {
-    if (!user?.username) {
-      setInboxItems([]);
-      return undefined;
-    }
-    let active = true;
-    const syncInbox = async () => {
-      const seenKey = `@lingua_seen_inbox_${String(user.username).toLowerCase()}`;
-      const [remoteRes, seenIdsRaw] = await Promise.all([
-        Api.fetchNotificationInbox().catch(() => ({ items: [] })),
-        Storage.get(seenKey, []).catch(() => []),
-      ]);
-      if (!active) return;
-      const seenSet = new Set(Array.isArray(seenIdsRaw) ? seenIdsRaw : []);
-      const personalFromUser = Array.isArray(user?.inboxNotifications)
-        ? user.inboxNotifications.map((x) => ({
-            ...x,
-            type: 'personal',
-            createdAtMs: Number(x?.createdAtMs || 0),
-          }))
-        : [];
-      const mergedMap = new Map();
-      [...(remoteRes?.items || []), ...personalFromUser].forEach((item) => {
-        if (item?.id && item?.message && !mergedMap.has(item.id)) {
-          mergedMap.set(item.id, item);
-        }
-      });
-      const sorted = Array.from(mergedMap.values())
-        .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
-        .slice(0, 20);
-      setInboxItems(sorted);
-      const unseenCount = sorted.filter((it) => !seenSet.has(it.id)).length;
-      if (unseenCount > 0 && notificationsEnabled !== false) {
-        setUnreadCount(unseenCount);
-      }
-    };
-    syncInbox();
-    return () => {
-      active = false;
-    };
-  }, [user?.username, user?.inboxNotifications, notificationsEnabled]);
 
   const updateActivationStep = async (patch) => {
     const next = { ...activationState, ...patch, loaded: true };
@@ -362,6 +324,40 @@ export default function DashboardScreen() {
       </TouchableOpacity>
     );
   };
+
+  const placementModal = (
+    <PlacementTestModal
+      visible={quickPlacementVisible}
+      quickMode
+      nativeLang={nativeLang}
+      onClose={() => setQuickPlacementVisible(false)}
+      onCompleted={async (res) => {
+        if (res?.cefr) {
+          await Storage.setPlacementTestState(user?.username, res).catch(() => {});
+          if (updatePlacementCefr) updatePlacementCefr(res.cefr);
+        }
+        await updateActivationStep({ placementDone: true });
+      }}
+    />
+  );
+
+  if (isDesktop) {
+    return (
+      <>
+        <PanelPage
+          dueCount={fsrsSummary.dueCount}
+          needsPlacement={activationState.loaded && !activationState.placementDone}
+          onPlacement={() => setQuickPlacementVisible(true)}
+          partners={matchedUsers}
+          loadingPartners={loadingUsers}
+          onReloadPartners={loadMatchedUsers}
+          onLanguages={() => setLangModalVisible(true)}
+        />
+        <LanguageModal visible={langModalVisible} onClose={() => setLangModalVisible(false)} />
+        {placementModal}
+      </>
+    );
+  }
 
   return (
     <LinearGradient
@@ -696,19 +692,7 @@ export default function DashboardScreen() {
         </View>
       </Modal>
 
-      <PlacementTestModal
-        visible={quickPlacementVisible}
-        quickMode
-        nativeLang={nativeLang}
-        onClose={() => setQuickPlacementVisible(false)}
-        onCompleted={async (res) => {
-          if (res?.cefr) {
-            await Storage.setPlacementTestState(user?.username, res).catch(() => {});
-            if (updatePlacementCefr) updatePlacementCefr(res.cefr);
-          }
-          await updateActivationStep({ placementDone: true });
-        }}
-      />
+      {placementModal}
 
       <SpotlightOverlay
         visible={commSpotVisible}

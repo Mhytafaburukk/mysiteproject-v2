@@ -14,6 +14,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
+import { useIsDesktop } from '../hooks/useWebLayout';
+import VoicePicker from '../web/VoicePicker';
 import {
   isPilotUser,
   normalizePilotHandle,
@@ -41,6 +43,7 @@ export default function ListeningVoicePicker({ partnerUsername = '', variant = '
 
   const myUsername = user?.username || '';
   const visible = Boolean(isPro && isPilotUser(myUsername));
+  const isDesktop = useIsDesktop(); // [web]
 
   const [modalOpen, setModalOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -177,6 +180,18 @@ export default function ListeningVoicePicker({ partnerUsername = '', variant = '
       setBusyKey('');
     }
   };
+
+  if (isDesktop) {
+    return (
+      <VoicePicker
+        {...{ variant, activeVoice, isCloneActive, consentData, voiceboxAvailable, loading, busyKey, targetOwnerName, approvedOutgoing, outgoingStatus }}
+        label={currentVoiceLabel} pending={pendingIncomingCount} open={modalOpen} onClose={() => setModalOpen(false)}
+        onOpen={() => { setModalOpen(true); refreshStatus(); }} onAi={handleSelectAi} onClone={handleSelectClone}
+        isActive={(v) => isCloneActive && normalizePilotHandle(activeVoice.voiceOwnerKey) === normalizePilotHandle(v.ownerKey)}
+        onRequest={handleRequestPartnerVoice} onRespond={handleRespond}
+      />
+    );
+  }
 
   return (
     <>

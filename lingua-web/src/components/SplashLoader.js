@@ -1,6 +1,6 @@
 // src/components/SplashLoader.js - Kinetic Sonic Launch Screen for Lingua
 import React, { useEffect, useRef, useState } from 'react';
-import { Animated, Easing, Image, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Animated, Easing, Image, StyleSheet, Text, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useTheme } from '../context/ThemeContext';
 import { startNativeClock, pingPongEase, periodicPulse, periodicSweep } from '../utils/smoothClock';
@@ -10,7 +10,6 @@ const WAVE_HEIGHTS = [12, 22, 16, 26, 14];
 
 export default function SplashLoader({ ready, onFinish, durationMs = 1750, slowNetworkNotice = '' }) {
   useFullPage(); // [web]
-  const { width, height } = useWindowDimensions();
   const { theme } = useTheme();
   const isLight = Boolean(theme?.isLight);
   const [minTimeDone, setMinTimeDone] = useState(false);
@@ -127,8 +126,6 @@ export default function SplashLoader({ ready, onFinish, durationMs = 1750, slowN
       style={[
         styles.overlay,
         {
-          width,
-          height,
           opacity: containerOpacity,
           transform: [{ scale: containerScale }],
         },
@@ -137,7 +134,7 @@ export default function SplashLoader({ ready, onFinish, durationMs = 1750, slowN
       <LinearGradient
         colors={isLight ? [theme.background, theme.surfaceTint1, theme.background] : ['#172a5c', '#0b132b', '#050811']}
         locations={[0, 0.45, 1]}
-        style={[styles.gradient, { width, height }]}
+        style={styles.gradient}
       >
         <View style={styles.centerBlock}>
           <View style={styles.emblemStage}>

@@ -1,5 +1,5 @@
 // src/screens/MockInterviewScreen.js - Technical SWE / ML Mock Interview Simulator
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   View,
   Text,
@@ -22,9 +22,26 @@ import WordLookupModal from '../components/WordLookupModal';
 import { speakWord } from '../services/speech';
 import { INTERVIEW_MODES } from '../data/mockInterviews';
 import Api from '../services/api';
+import AIService from '../services/aiService';
+import PracticeAccessModal from '../components/PracticeAccessModal';
+import { useNav } from '../context/NavigationContext';
+import { useLanguage } from '../context/LanguageContext';
+import { useIsDesktop } from '../hooks/useWebLayout';
+import { AiRetry, SupportNote } from '../components/AiRetry';
+import { retryLabel, supportLink, supportText } from '../services/aiNotes';
+import useSupport from '../hooks/useSupport';
+import InterviewPage from '../web/pages/InterviewPage';
 
 export default function MockInterviewScreen() {
-  const { user, isPro } = useAuth();
+  const { user, isPro, consumePracticeTrial, syncPracticeTrialFromPayload } = useAuth();
+  const { screenParams, navigate } = useNav();
+  const { t, nativeLang, effectiveUiLang } = useLanguage();
+  const isDesktop = useIsDesktop(); // [web]
+  const [error, setError] = useState('');
+  const [failed, setFailed] = useState(''); // [web] 'answer' | 'debrief' that can be tried again
+  const [accessOpen, setAccessOpen] = useState(false);
+  const support = useSupport(); // [web]
+  const [translations, setTranslations] = useState({}); // message id -> { open, busy, text, error }
   const { getPageTheme } = useTheme();
   const theme = getPageTheme('MockInterview');
   const [selectedMode, setSelectedMode] = useState(null);
@@ -41,6 +58,7 @@ export default function MockInterviewScreen() {
   const handleStartSession = (mode) => {
     setSelectedMode(mode);
     setSessionActive(true);
+    support.reset();
     setConversation([
       {
         id: 1,
@@ -50,9 +68,39 @@ export default function MockInterviewScreen() {
     ]);
   };
 
+  // [web] /mulakat/<topic> opens that interview directly.
+  useEffect(() => {
+    const mode = INTERVIEW_MODES.find((m) => m.id === screenParams?.mode);
+    if (mode) handleStartSession(mode);
+  }, []);
+
+  // [web] No answer from the AI service: say so instead of showing a prepared text.
+  const accept = async (res) => {
+    if (res?.reply) {
+      if (!isPro && !res.needsSupport && res.practiceTrial) consumePracticeTrial?.(res.practiceTrial).catch(() => {});
+      return true;
+    }
+    if (support.careful() && res) res = { ...res, quotaExceeded: false };
+    if (res?.practiceTrial) syncPracticeTrialFromPayload?.(res.practiceTrial).catch(() => {});
+    if (res?.quotaExceeded) { setAccessOpen(true); setFailed(''); }
+    setError(res?.quotaExceeded ? t('trialExhaustedSub') : effectiveUiLang === 'tr' ? 'Yanıt alınamadı. Mesaj hakkın düşmedi.' : 'No answer came back. This did not use up a message.');
+    return false;
+  };
+
+  const handleTranslate = async (message) => {
+    if (!isPro) { navigate('Pro'); return; }
+    const now = translations[message.key];
+    setTranslations((p) => ({ ...p, [message.key]: { ...now, open: !now?.open, busy: !now?.open && !now?.text } }));
+    if (now?.open || now?.text) return;
+    const res = await AIService.translateText({ text: message.text, targetLang: nativeLang || 'tr' }).catch(() => null);
+    setTranslations((p) => ({ ...p, [message.key]: { open: true, busy: false, text: res?.translation, error: res?.error } }));
+  };
+
   const handleSendMessage = async () => {
     const text = inputText.trim();
-    if (!text) return;
+    if (!text || loading) return;
+    setError('');
+    const care = support.before(text);
 
     setInputText('');
     const userMsg = {
@@ -72,13 +120,19 @@ export default function MockInterviewScreen() {
       }));
 
       const res = await Api.interviewChat({
-        username: user?.username || 'Candidate',
         mode: selectedMode.fullName,
         message: text,
-        history: historyPayload
+        history: historyPayload,
+        isPro,
+        care,
       });
+      support.after(res);
 
-      if (res.reply) {
+      setFailed('answer');
+      if (!(await accept(res))) {
+        setConversation(conversation);
+        setInputText(text);
+      } else {
         setConversation(prev => [
           ...prev,
           {
@@ -96,6 +150,7 @@ export default function MockInterviewScreen() {
   };
 
   const handleEndAndDebrief = async () => {
+    setError('');
     setLoading(true);
     try {
       const historyPayload = conversation.map(m => ({
@@ -104,12 +159,14 @@ export default function MockInterviewScreen() {
       }));
 
       const res = await Api.interviewChat({
-        username: user?.username || 'Candidate',
         mode: selectedMode?.fullName,
         message: 'End session and generate full evaluation score debrief.',
         history: historyPayload,
-        isDebrief: true
+        isDebrief: true,
+        isPro,
       });
+      setFailed('debrief');
+      if (!(await accept(res))) return;
 
       setDebriefData(res.reply);
       setDebriefModalVisible(true);
@@ -119,6 +176,39 @@ export default function MockInterviewScreen() {
       setLoading(false);
     }
   };
+
+  const retry = () => (failed === 'debrief' ? handleEndAndDebrief() : handleSendMessage());
+
+  const accessWindow = (
+    <PracticeAccessModal
+      visible={accessOpen} exhausted theme={theme} t={t} title="AI" onClose={() => setAccessOpen(false)} onUpgradePro={() => navigate('Pro')}
+      onVerified={() => setError('')}
+    />
+  );
+  const lookupWindow = (
+    <WordLookupModal
+      visible={lookupState.visible}
+      word={lookupState.word}
+      contextSentence={lookupState.context}
+      onClose={() => setLookupState({ visible: false, word: '', context: '' })}
+    />
+  );
+
+  if (isDesktop) {
+    return (
+      <>
+        <InterviewPage
+          mode={sessionActive ? selectedMode : null} busy={loading} error={error} onRetry={failed && retry} isPro={isPro} support={support.shown && supportText(effectiveUiLang)} serious={support.serious} debrief={debriefModalVisible ? debriefData : null}
+          messages={conversation.map((m) => ({ key: String(m.id), mine: m.sender === 'user', text: m.content, open: translations[m.id]?.open, translating: translations[m.id]?.busy, translation: translations[m.id]?.text, error: translations[m.id]?.error }))}
+          text={inputText} onText={setInputText} onSend={handleSendMessage} onFinish={handleEndAndDebrief} onTranslate={handleTranslate} onKey={() => setAccessOpen(true)}
+          onWord={(word, context) => setLookupState({ visible: true, word, context })}
+          onStart={(mode) => navigate('MockInterview', { mode: mode.id })} onQuit={() => navigate('MockInterview')}
+        />
+        {accessWindow}
+        {lookupWindow}
+      </>
+    );
+  }
 
   return (
     <View style={styles.container}>
@@ -130,7 +220,7 @@ export default function MockInterviewScreen() {
             : 'Teknik SWE & ML Mülakat Simülasyonu'
         }
         rightElement={
-          sessionActive ? (
+          sessionActive && !support.shown ? (
             <TouchableOpacity style={styles.endBtn} onPress={handleEndAndDebrief}>
               <Text style={styles.endBtnText}>Bitir & Değerlendir</Text>
             </TouchableOpacity>
@@ -245,6 +335,9 @@ export default function MockInterviewScreen() {
             </View>
           )}
 
+          {support.shown && <SupportNote theme={theme} text={supportText(effectiveUiLang)} link={supportLink(effectiveUiLang)} />}
+          {!!error && (failed ? <AiRetry theme={theme} text={error} label={retryLabel(effectiveUiLang)} onPress={retry} /> : <Text style={{ color: theme.dangerStrong, paddingHorizontal: 16, paddingBottom: 8 }}>{error}</Text>)}
+
           {/* Input */}
           <View style={[styles.inputArea, { backgroundColor: theme.surfaceTint2, borderTopColor: theme.borderTint || theme.border }]}>
             <TextInput
@@ -308,12 +401,8 @@ export default function MockInterviewScreen() {
         </View>
       </Modal>
 
-      <WordLookupModal
-        visible={lookupState.visible}
-        word={lookupState.word}
-        contextSentence={lookupState.context}
-        onClose={() => setLookupState({ visible: false, word: '', context: '' })}
-      />
+      {accessWindow}
+      {lookupWindow}
     </View>
   );
 }

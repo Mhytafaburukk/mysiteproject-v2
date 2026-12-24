@@ -16,4 +16,5 @@ try {
   console.error(err.message); // names of settings only, never their values
   process.exit(1);
 }
+if (!config.paddle) logger.info('paddle_off', { missingOrNotSandbox: config.paddleMissing.join(' ') });
 createApp({ config, ...connectFirebase(config) }).listen(config.port, '0.0.0.0', () => logger.info('server_started', { port: config.port, project: config.projectId }));

@@ -6,8 +6,10 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
 import { useNav } from '../context/NavigationContext';
+import { useIsDesktop } from '../hooks/useWebLayout';
+import { LanguagePickers, LanguagesDialog } from '../web/dialogs';
 
-export default function LanguageModal({ visible, onClose }) {
+export default function LanguageModal({ visible, onClose, inline }) {
   const { nativeLang, learningLang, setLanguages, languages, t } = useLanguage();
   const { getPageTheme } = useTheme();
   const { currentScreen } = useNav();
@@ -36,6 +38,11 @@ export default function LanguageModal({ visible, onClose }) {
       setLanguages(code, learningLang);
     }
   };
+
+  const isDesktop = useIsDesktop(); // [web]
+  const pickers = { languages: langList, learningLang, nativeLang, onLearning: handleSelectLearning, onNative: handleSelectNative };
+  if (inline) return <LanguagePickers {...pickers} />;
+  if (isDesktop) return <LanguagesDialog open={visible} onClose={onClose} {...pickers} />;
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>

@@ -28,6 +28,9 @@ import { decryptNotificationText } from '../services/notifications';
 import { getUserAvatar, setCachedUserAvatar } from '../utils/avatar';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
+import { useIsDesktop } from '../hooks/useWebLayout';
+import ChatsPage from '../web/pages/ChatsPage';
+import DirectMessageScreen from './DirectMessageScreen';
 
 const SOHBET_REPORT_REASONS = [
   { key: 'inappropriate', label: 'Uygunsuz İçerik / Davranış' },
@@ -43,7 +46,8 @@ export default function SohbetlerScreen() {
   const { t } = useLanguage();
   const { getPageTheme } = useTheme();
   const theme = getPageTheme('Sohbetler');
-  const { navigate } = useNav();
+  const { navigate, screenParams } = useNav();
+  const isDesktop = useIsDesktop(); // [web] list and conversation side by side
 
   const [conversations, setConversations] = useState([]);
   const [userMap, setUserMap] = useState({});
@@ -280,6 +284,19 @@ export default function SohbetlerScreen() {
     }
   };
 
+  // [web] Called by the open conversation.
+  const handleLatest = (partner, message) => {
+    const text = message.messageType === 'image' ? '📷 Photo' : message.messageType === 'audio' ? '🎤 Voice message' : message.content;
+    const createdAt = message.createdAt || message.created_at || new Date().toISOString();
+    setConversations((prev) => {
+      const old = prev.find((c) => c.partner === partner);
+      if (old && old.createdAt >= createdAt && !old.unreadCount) return prev;
+      const next = { ...(old || { pairId: [user?.username || 'User', partner].sort().join('___'), partner, incomingDates: [], incomingMessages: [] }), unreadCount: 0, unreadPreviewText: '' };
+      if (!old || createdAt >= old.createdAt) Object.assign(next, { createdAt, lastMessage: text });
+      return [next, ...prev.filter((c) => c.partner !== partner)].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    });
+  };
+
   const formatTime = (iso) => {
     if (!iso) return '';
     try {
@@ -443,6 +460,40 @@ export default function SohbetlerScreen() {
       </TouchableOpacity>
     );
   };
+
+  const alertWindow = (
+    <ModernAlertModal
+      visible={alertModal.visible}
+      title={alertModal.title}
+      message={alertModal.message}
+      icon={alertModal.icon}
+      iconColor={alertModal.iconColor}
+      confirmText="OK"
+      onConfirm={() => setAlertModal((s) => ({ ...s, visible: false }))}
+    />
+  );
+
+  if (isDesktop) {
+    const partner = screenParams?.partner || '';
+    return (
+      <>
+        <ChatsPage
+          {...{ conversations, userMap, loading, partner }} onReload={() => loadConversations(false)}
+          deleting={{
+            target: deleteConfirmTarget, busy: deletingBusy, onOpen: setDeleteConfirmTarget, onCancel: () => setDeleteConfirmTarget(null),
+            onConfirm: async () => { const open = deleteConfirmTarget?.partner === partner; await handleConfirmDeleteConversation(); if (open) navigate('Sohbetler'); },
+          }}
+          report={{
+            target: reportModalTarget, onOpen: handleOpenReportFromSheet,
+            form: { reasons: SOHBET_REPORT_REASONS, reason: selectedReportReason, onReason: setSelectedReportReason, note: reportNote, onNote: setReportNote, busy: reportingBusy, onSubmit: handleSubmitReportModal, onClose: () => setReportModalTarget(null) },
+          }}
+        >
+          {partner ? <DirectMessageScreen key={partner} onLatest={handleLatest} /> : null}
+        </ChatsPage>
+        {alertWindow}
+      </>
+    );
+  }
 
   return (
     <LinearGradient
@@ -737,15 +788,7 @@ export default function SohbetlerScreen() {
         </View>
       </Modal>
 
-      <ModernAlertModal
-        visible={alertModal.visible}
-        title={alertModal.title}
-        message={alertModal.message}
-        icon={alertModal.icon}
-        iconColor={alertModal.iconColor}
-        confirmText="OK"
-        onConfirm={() => setAlertModal((s) => ({ ...s, visible: false }))}
-      />
+      {alertWindow}
     </LinearGradient>
   );
 }

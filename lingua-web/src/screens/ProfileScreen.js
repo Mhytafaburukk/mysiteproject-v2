@@ -28,8 +28,12 @@ import LearnedWordsModal from '../components/LearnedWordsModal';
 import ModernAlertModal from '../components/ModernAlertModal';
 import ProBadge from '../components/ProBadge';
 import ProAuraBackground from '../components/ProAuraBackground';
+import FriendNotesCard from '../components/FriendNotesCard'; // [web]
 import ListeningVoicePicker from '../components/ListeningVoicePicker';
 import { showDialog } from '../../web/lib/dialog';
+import ProfilePage from '../web/pages/ProfilePage';
+import { AlertDialog } from '../web/dialogs';
+import { useIsDesktop } from '../hooks/useWebLayout';
 import AdService from '../services/adService';
 import { getUserAvatar, CARTOON_AVATARS } from '../utils/avatar';
 
@@ -39,6 +43,12 @@ try {
 } catch (e) {
   // Not installed yet
 }
+
+// [web] The notices below are written in English in the app.
+const ALERT_TITLES_TR = {
+  'Invalid Email': ['Geçersiz e-posta'], 'Email Update Failed': ['E-posta güncellenemedi'], 'Verification Pending': ['Doğrulama bekleniyor'], 'Could Not Resend': ['Yeniden gönderilemedi'],
+  'Avatar Updated': ['Fotoğraf güncellendi', 'Yeni profil fotoğrafın kaydedildi.'], 'Photo Error': ['Fotoğraf seçilemedi', 'Başka bir fotoğraf dene.'], 'Permission Required': ['İzin gerekiyor', 'Fotoğraf seçebilmek için izin ver.'],
+};
 
 export default function ProfileScreen() {
   const {
@@ -55,7 +65,6 @@ export default function ProfileScreen() {
     updateEmail,
     verifyProfileEmail,
     resendProfileEmailVerification,
-    toggleWeeklyReport,
     toggleCommunityVisibility,
     aiConsentEnabled,
     toggleAiConsent,
@@ -96,6 +105,7 @@ export default function ProfileScreen() {
   } = useTheme();
   const theme = getPageTheme('Profile');
   const { navigate, resetTo } = useNav();
+  const isDesktop = useIsDesktop(); // [web]
 
   // Saved words tab removed as requested; only Languages & Settings remain
   const [activeTab, setActiveTab] = useState('settings');
@@ -154,6 +164,8 @@ export default function ProfileScreen() {
     });
   };
 
+  const DELETE_WORD = isTr ? 'SİL' : 'DELETE'; // [web]
+  const canDelete = (isTr ? ['SİL', 'SIL', 'DELETE'] : ['DELETE']).includes(deleteConfirmInput.trim().replace(/i/g, isTr ? 'İ' : 'I').toUpperCase());
   const nativeMeta = languages[nativeLang] || languages.tr;
   const learningMeta = languages[learningLang] || languages.en;
 
@@ -377,6 +389,41 @@ export default function ProfileScreen() {
     await logout();
     resetTo('Dashboard');
   };
+
+  // [web] Desktop: sections on the left, content on the right.
+  if (isDesktop) {
+    return (
+      <>
+        <ProfilePage
+          {...{ knownWords, streak, followers, following, notificationsEnabled, toggleNotifications, aiConsentEnabled, toggleAiConsent, toggleCommunityVisibility, savingEmail, checkingEmailVerify, resendingEmailVerify, emailNotice, deletingAccount }}
+          avatar={customAvatar} avatars={CARTOON_AVATARS} pickingAvatar={avatarModalVisible} onPickAvatar={setAvatarModalVisible} onUpload={handlePickFromGallery} onAvatar={handleSelectCartoon}
+          bio={{ text: isEditingBio ? bioInput : displayedBio, saved: displayedBio, notice: bioSavedNotice, onChange: (v) => { setIsEditingBio(true); setBioInput(v); }, onSave: handleSaveBio, onReset: () => { setIsEditingBio(false); setBioInput(displayedBio); } }}
+          email={{ text: isEditingEmail ? emailInput : user?.email || '', editing: isEditingEmail, onChange: (v) => { setIsEditingEmail(true); setEmailInput(v); }, onSave: handleSaveEmail, onReset: () => { setIsEditingEmail(false); setEmailInput(user?.email || ''); } }}
+          code={otpCodeInput} onCode={(v) => setOtpCodeInput(v.replace(/\D/g, '').slice(0, 6))} onVerify={handleCheckEmailVerify} onResend={handleResendEmailVerify}
+          theme={{ presets: THEME_PRESETS, current: getPageThemeId('Profile'), mode: themeMode, onMode: toggleThemeMode, onPick: applyThemeToAll }}
+          onPrivacyOptions={handleOpenPrivacyOptions} onLogout={() => setLogoutModalVisible(true)} onDelete={() => { setDeleteConfirmInput(''); setDeleteStep1Modal(true); }}
+        />
+        {logoutModalVisible && <AlertDialog title={t('logout')} message={isTr ? 'Bu tarayıcıdaki oturumun kapatılacak.' : 'You will be signed out in this browser.'} icon="log-out-outline" destructive confirmText={t('logout')} cancelText={t('cancelBtn')} onCancel={() => setLogoutModalVisible(false)} onConfirm={handleExecuteLogout} />}
+        {deleteStep1Modal && (
+          <AlertDialog
+            title={isTr ? 'Hesabını silmek istiyor musun?' : 'Delete your account?'} icon="warning-outline" destructive confirmText={isTr ? 'Devam et' : 'Continue'} cancelText={t('cancelBtn')}
+            message={isTr ? 'Profilin, öğrendiğin kelimeler, serin, mesajların ve medya dosyaların kalıcı olarak silinir. Bu işlem geri alınamaz.' : 'Your profile, learned words, streak, messages and media files are permanently erased. This cannot be undone.'}
+            onCancel={() => setDeleteStep1Modal(false)} onConfirm={() => { setDeleteStep1Modal(false); setDeleteStep2Modal(true); }}
+          />
+        )}
+        {deleteStep2Modal && (
+          <AlertDialog
+            title={isTr ? 'Son onay' : 'Final confirmation'} icon="trash-outline" destructive loading={deletingAccount} confirmText={t('yesDeleteBtn')} cancelText={t('cancelBtn')}
+            message={isTr ? `@${user?.username} hesabını kalıcı olarak silmek için aşağıya ${DELETE_WORD} yaz.` : `Type ${DELETE_WORD} below to permanently erase @${user?.username}.`}
+            onCancel={() => { setDeleteStep2Modal(false); setDeleteConfirmInput(''); }} onConfirm={() => { if (canDelete) handleExecuteDeleteAccount(); }} confirmDisabled={!canDelete}
+          >
+            <input className="input" data-autofocus aria-label={DELETE_WORD} autoComplete="off" value={deleteConfirmInput} onChange={(e) => setDeleteConfirmInput(e.target.value)} />
+          </AlertDialog>
+        )}
+        {modernAlert.visible && <AlertDialog title={ALERT_TITLES_TR[modernAlert.title] && isTr ? ALERT_TITLES_TR[modernAlert.title][0] : modernAlert.title} message={(isTr && ALERT_TITLES_TR[modernAlert.title]?.[1]) || modernAlert.message} icon={modernAlert.icon} confirmText={modernAlert.confirmText} cancelText={modernAlert.cancelText} onCancel={() => setModernAlert((s) => ({ ...s, visible: false }))} onConfirm={() => (modernAlert.onConfirm || (() => setModernAlert((s) => ({ ...s, visible: false }))))()} />}
+      </>
+    );
+  }
 
   return (
     <LinearGradient
@@ -845,48 +892,9 @@ export default function ProfileScreen() {
                 </TouchableOpacity>
               </View>
 
-              <View style={styles.proPrefRow}>
-                <Ionicons name="snow-outline" size={17} color="#0284c7" />
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.proPrefTitle, Boolean(theme?.isLight) && { color: '#0f172a' }]}>{t('streakFreezeTitle')}</Text>
-                  <Text style={[styles.proPrefSub, Boolean(theme?.isLight) && { color: '#475569' }]}>
-                    {t('streakFreezeDesc').replace(
-                      '{count}',
-                      String(isPro ? user?.streakFreezesLeft ?? 2 : 0)
-                    )}
-                  </Text>
-                </View>
-              </View>
-
-              <View style={[styles.proPrefDivider, Boolean(theme?.isLight) && { backgroundColor: 'rgba(15, 23, 42, 0.08)' }]} />
-
-              <View style={styles.proPrefRow}>
-                <Ionicons name="mail-open-outline" size={17} color="#7c3aed" />
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.proPrefTitle, Boolean(theme?.isLight) && { color: '#0f172a' }]}>{t('weeklyReportTitle')}</Text>
-                  <Text style={[styles.proPrefSub, Boolean(theme?.isLight) && { color: '#475569' }]}>{t('weeklyReportDesc')}</Text>
-                </View>
-                <Switch
-                  value={Boolean(isPro && user?.weeklyReportEnabled)}
-                  onValueChange={(nextVal) => {
-                    if (!isPro) {
-                      navigate('Pro');
-                    } else {
-                      toggleWeeklyReport(nextVal);
-                    }
-                  }}
-                  trackColor={{ false: '#334155', true: '#10b981' }}
-                  thumbColor="#ffffff"
-                />
-              </View>
-
-              <TouchableOpacity
-                style={styles.weeklyPreviewPill}
-                onPress={() => navigate('Pro', { openWeeklyPreview: Date.now() })}
-                activeOpacity={0.8}
-              >
-                <Ionicons name="eye-outline" size={14} color="#a78bfa" />
-                <Text style={styles.weeklyPreviewPillText}>{t('weeklyPreviewBtn')}</Text>
+              <TouchableOpacity accessibilityRole="button" style={styles.weeklyPreviewPill} onPress={() => navigate('Pro')} activeOpacity={0.8}>
+                <Ionicons name="card-outline" size={14} color="#a78bfa" />
+                <Text style={styles.weeklyPreviewPillText}>{isPro ? (effectiveUiLang === 'tr' ? 'Aboneliği yönet / iptal et' : 'Manage or cancel subscription') : (effectiveUiLang === 'tr' ? 'Ücretsiz ve Pro’yu karşılaştır' : 'Compare Free and Pro')}</Text>
                 <Ionicons name="chevron-forward" size={13} color="#a78bfa" />
               </TouchableOpacity>
             </View>
@@ -1079,6 +1087,8 @@ export default function ProfileScreen() {
                   thumbColor={aiConsentEnabled !== false ? theme.accent : '#cbd5e1'}
                 />
               </View>
+
+              <FriendNotesCard lang={effectiveUiLang} theme={theme} />
 
               <ListeningVoicePicker variant="row" />
 

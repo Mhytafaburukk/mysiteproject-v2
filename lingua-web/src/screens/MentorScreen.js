@@ -21,6 +21,8 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
 import { useNav } from '../context/NavigationContext';
+import { useIsDesktop } from '../hooks/useWebLayout';
+import MentorPage from '../web/pages/MentorPage';
 import Header from '../components/Header';
 import PracticeTrialBanner from '../components/PracticeTrialBanner';
 import PracticeAccessModal from '../components/PracticeAccessModal';
@@ -33,6 +35,10 @@ import { speakWord } from '../services/speech';
 import Api from '../services/api';
 import Storage from '../services/storage';
 import AIService from '../services/aiService';
+import { AiRetry, QuietNote, SupportNote } from '../components/AiRetry';
+import { aiFailedText, retryLabel, farewellMore, farewellText, laterLabel, laterText, supportLink, supportText } from '../services/aiNotes';
+import GentleEnd from '../components/GentleEnd';
+import useSupport from '../hooks/useSupport';
 
 const QUICK_PROMPTS = [
   'What is the word of the day? Explain & give an example',
@@ -90,6 +96,8 @@ const MentorMessageBubble = React.memo(function MentorMessageBubble({
   translateFailedLabel,
   onWordTap,
   onToggleTranslation,
+  corrections,
+  plain, // [web] a serious moment: only the words
 }) {
   const timeText = useMemo(
     () =>
@@ -132,6 +140,14 @@ const MentorMessageBubble = React.memo(function MentorMessageBubble({
           />
         )}
 
+        {/* [web] Corrections stay apart from the conversation. */}
+        {isMe && corrections?.map((m, i) => (
+          <View key={i} style={{ marginTop: 6, paddingTop: 6, borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.3)' }}>
+            <Text style={{ color: theme.onAccent, fontSize: 12.5, fontWeight: '700' }}>{m.corrected}</Text>
+            {!!m.explanation && <Text style={{ color: theme.onAccent, fontSize: 11.5, opacity: 0.9 }}>{m.explanation}</Text>}
+          </View>
+        ))}
+
         {!isMe && isTrOpen && (
           <View style={[styles.translationBox, { borderTopColor: theme.border }]}>
             {isTranslating ? (
@@ -161,7 +177,7 @@ const MentorMessageBubble = React.memo(function MentorMessageBubble({
             {timeText}
           </Text>
 
-          {!isMe && (
+          {!isMe && !plain && (
             <View style={styles.footerActions}>
               <TouchableOpacity
                 style={[
@@ -222,11 +238,12 @@ export default function MentorScreen() {
     syncPracticeTrialFromPayload,
     refreshPracticeTrialStatus,
   } = useAuth();
-  const { nativeLang, t } = useLanguage();
+  const { nativeLang, t, effectiveUiLang } = useLanguage();
   const { getPageTheme } = useTheme();
   const theme = getPageTheme('Mentor');
   const { navigate, goBack } = useNav();
   const insets = useSafeAreaInsets();
+  const isDesktop = useIsDesktop(); // [web]
 
   const levelQuickPrompts = [
     `Give me 3 ${nextCefr}-level vocabulary words suitable for my ${userCefr} level`,
@@ -252,7 +269,10 @@ export default function MentorScreen() {
   const [inputText, setInputText] = useState('');
   const [loading, setLoading] = useState(false);
   const [settingsModal, setSettingsModal] = useState(false);
-  const [selectedModel, setSelectedModel] = useState('llama-3.3-70b-versatile');
+  const [unanswered, setUnanswered] = useState(null); // [web] { id, text } the AI did not answer
+  const support = useSupport();
+  const [corrections, setCorrections] = useState({}); // [web] my text -> corrections, shown apart from the chat
+  const [selectedModel, setSelectedModel] = useState('openai/gpt-oss-120b');
   const [apiKey, setApiKey] = useState('');
 
   // Mesaj içi sessiz çeviri ve kelime pop-up durumu
@@ -310,7 +330,7 @@ export default function MentorScreen() {
       const savedKey = await Storage.getUserGroqApiKey(user?.username);
       const trimmed = (savedKey || '').trim();
       setApiKey(trimmed);
-      setSelectedModel('llama-3.3-70b-versatile');
+      setSelectedModel('openai/gpt-oss-120b');
       setHasValidGroqKey(trimmed.startsWith('gsk_'));
     } finally {
       setGroqChecked(true);
@@ -337,8 +357,8 @@ export default function MentorScreen() {
     }
 
     await Storage.setUserGroqApiKey(user?.username, trimmed);
-    await Storage.set(Storage.KEYS.AI_MODEL, 'llama-3.3-70b-versatile');
-    setSelectedModel('llama-3.3-70b-versatile');
+    await Storage.set(Storage.KEYS.AI_MODEL, 'openai/gpt-oss-120b');
+    setSelectedModel('openai/gpt-oss-120b');
     setHasValidGroqKey(true);
     setSettingsModal(false);
   };
@@ -351,12 +371,7 @@ export default function MentorScreen() {
         setMessages(history);
       } else {
         setLoading(true);
-        const opening = await AIService.generateProactiveOpening({
-          mode: 'casual_chat',
-          scenario: null,
-          cefrLevel: userCefr,
-          nextCefr,
-          nativeLang,
+        const opening = AIService.generateProactiveOpening({
           learningLang: nativeLang === 'en' ? 'tr' : 'en',
         });
         const initialMsg = {
@@ -418,12 +433,21 @@ export default function MentorScreen() {
     }
   }, [openTranslationIds, translatingMsgIds, nativeLang, apiKey, t]);
 
-  const handleSend = async (textToSend) => {
+  // [web] A hard talk is not interrupted: corrections wait, and the end of the free messages is one quiet line.
+  const [later, setLater] = useState([]);
+  const [laterOpen, setLaterOpen] = useState(false);
+  const farewellOver = !isPro && !hasValidGroqKey && practiceTrialRemaining <= 0 && support.farewell === 0 && !support.serious;
+  const quietNote = farewellOver ? { text: farewellText(effectiveUiLang), label: farewellMore(effectiveUiLang), onPress: () => { setAccessDirectKey(false); setAccessModal(true); } }
+    : later.length > 0 && !support.quiet ? { text: laterText(effectiveUiLang, later.length), label: laterLabel(effectiveUiLang), onPress: () => setLaterOpen(true) } : null;
+
+  const handleSend = async (textToSend, retryId = null) => {
     const text = (textToSend || inputText).trim();
     if (!text || loading) return;
 
     const showTrialUi = !isPro && !hasValidGroqKey;
-    if (showTrialUi && practiceTrialRemaining <= 0) {
+    const care = support.before(text); // [web]
+    if (farewellOver && !care) return;
+    if (showTrialUi && practiceTrialRemaining <= 0 && !care && !support.farewell) {
       setAccessDirectKey(false);
       setAccessModal(true);
       return;
@@ -431,7 +455,8 @@ export default function MentorScreen() {
 
     const myName = user?.username || 'User';
 
-    setInputText('');
+    if (!retryId) setInputText('');
+    setUnanswered(null);
     const tempMsg = {
       id: `local_${Date.now()}`,
       sender: myName,
@@ -440,7 +465,7 @@ export default function MentorScreen() {
       created_at: new Date().toISOString()
     };
 
-    setMessages(prev => [...prev, tempMsg]);
+    setMessages(prev => [...prev.filter((m) => m.id !== retryId), tempMsg]);
     flatListRef.current?.scrollToOffset({ offset: 0, animated: true });
     setLoading(true);
 
@@ -450,18 +475,20 @@ export default function MentorScreen() {
         scenario: null,
         completedTaskIds: [],
         apiKey,
-        model: selectedModel,
         cefrLevel: userCefr,
-        nextCefr,
         nativeLang,
         learningLang: nativeLang === 'en' ? 'tr' : 'en',
         isPro,
+        care,
+        mood: support.mood(),
       });
+      const gentle = support.after(sendRes);
 
-      if (sendRes?.trialExhausted || sendRes?.quotaExceeded) {
+      if (!support.careful() && (sendRes?.trialExhausted || sendRes?.quotaExceeded)) {
         setMessages((prev) => prev.filter((m) => m.id !== tempMsg.id));
         setInputText(text);
-        if (sendRes?.trialExhausted) {
+        if (support.quiet) support.endFarewell(); // no offer in the middle of a hard talk
+        else if (sendRes?.trialExhausted) {
           syncPracticeTrialFromPayload?.(sendRes.practiceTrial || { used: practiceTrialLimit }).catch(() => {});
           setAccessDirectKey(false);
           setAccessModal(true);
@@ -471,7 +498,15 @@ export default function MentorScreen() {
         return;
       }
 
-      if (showTrialUi && consumePracticeTrial) {
+      if (!sendRes?.reply) {
+        // [web] The message stays on the page; nothing was stored or counted.
+        setUnanswered({ id: tempMsg.id, text });
+        return;
+      }
+      if (gentle) setLater((prev) => [...prev, ...(sendRes.userMistakes || [])]);
+      else if (sendRes.userMistakes?.length) setCorrections((prev) => ({ ...prev, [text]: sendRes.userMistakes }));
+
+      if (showTrialUi && consumePracticeTrial && !sendRes.needsSupport && (sendRes.practiceTrial || sendRes.farewell === undefined)) {
         consumePracticeTrial(sendRes?.practiceTrial).catch(() => {});
       }
 
@@ -479,6 +514,7 @@ export default function MentorScreen() {
       if (updated && updated.length > 0) {
         setMessages(updated);
       }
+      if (sendRes.needsSupport || gentle) return; // [web] no streak, statistics or report from such a message
 
       const nextCount = sessionMsgCount + 1;
       setSessionMsgCount(nextCount);
@@ -519,30 +555,18 @@ export default function MentorScreen() {
       if (nextCount >= 3 && recordStreakActivity) {
         recordStreakActivity('mentor');
       }
-      // Non-blocking background grammar check so Mentor mistakes feed into Next Level Study Plan
-      if (isPro && text.split(/\s+/).length >= 3) {
-        AIService.extractSentenceCorrection(text)
-          .then((corr) => {
-            if (corr?.hasMistake && corr?.corrected) {
-              Storage.recordAiTelemetry(user?.username, {
-                scenarioMistake: {
-                  original: text,
-                  corrected: corr.corrected,
-                  explanation: corr.explanation,
-                  scenarioTitle: 'AI Mentör',
-                },
-                source: 'AI Mentör',
-              }).catch(() => {});
-            }
-          })
-          .catch(() => {});
-      }
+      sendRes.userMistakes?.forEach((m) => {
+        Storage.recordAiTelemetry(user?.username, { scenarioMistake: { ...m, scenarioTitle: 'AI Mentör' }, source: 'AI Mentör' }).catch(() => {});
+      });
     } catch (err) {
-      console.warn('Mentor message send error:', err);
+      console.warn('Mentor message send error:', err?.message);
+      setUnanswered({ id: tempMsg.id, text });
     } finally {
       setLoading(false);
     }
   };
+
+  const retryUnanswered = () => { if (unanswered) handleSend(unanswered.text, unanswered.id); };
 
   const displayedMessages = useMemo(() => {
     return messages.slice(-visibleCount).reverse();
@@ -572,7 +596,9 @@ export default function MentorScreen() {
         <MentorMessageBubble
           item={item}
           isMe={item.sender === currentUsername}
+          corrections={item.sender === currentUsername ? corrections[item.content] : undefined}
           isPro={isPro}
+          plain={support.quiet && !isPro}
           isTrOpen={Boolean(openTranslationIds[msgKey])}
           isTranslating={Boolean(translatingMsgIds[msgKey])}
           trError={translationErrors[msgKey]}
@@ -587,6 +613,9 @@ export default function MentorScreen() {
       );
     },
     [
+      corrections,
+      support.quiet,
+      isPro,
       currentUsername,
       openTranslationIds,
       translatingMsgIds,
@@ -604,6 +633,7 @@ export default function MentorScreen() {
   const keyExtractor = useCallback((item, index) => String(item?.id || `msg_${index}`), []);
 
   if (!groqChecked) {
+    if (isDesktop) return <div className="loading"><span className="spinner" /></div>;
     return (
       <LinearGradient
         colors={theme.bg}
@@ -611,6 +641,77 @@ export default function MentorScreen() {
       >
         <ActivityIndicator size="large" color={theme.accent} />
       </LinearGradient>
+    );
+  }
+
+  const windows = (
+    <>
+      <WordLookupModal
+        visible={Boolean(lookupTarget)}
+        word={lookupTarget?.word || ''}
+        contextSentence={lookupTarget?.contextSentence || ''}
+        apiKey={apiKey}
+        onClose={() => setLookupTarget(null)}
+      />
+      <GentleEnd visible={laterOpen} open fixes={later} lang={effectiveUiLang} theme={theme} onClose={() => { setLaterOpen(false); setLater([]); }} />
+      <PracticeAccessModal
+        visible={accessModal}
+        exhausted={!isPro && !hasValidGroqKey && practiceTrialRemaining === 0}
+        initialShowKey={accessDirectKey}
+        title={nativeLang === 'en' ? 'Turkish Mentor' : 'English Mentor'}
+        subtitle={t('groqSetupSubMentor')}
+        theme={theme}
+        t={t}
+        onClose={async (completedAction) => {
+          setAccessModal(false);
+          if (!completedAction && !isPro && !hasValidGroqKey && practiceTrialRemaining === 0) {
+            const done = await Storage.get('@lingua_key_after_exhausted_done_v1', false).catch(() => false);
+            if (done) return;
+            setTimeout(async () => {
+              const rect = await measureRectInWindow(mentorKeyBtnRef.current);
+              if (!rect) return;
+              await Storage.set('@lingua_key_after_exhausted_done_v1', true).catch(() => {});
+              setKeyHintSpotSteps([
+                {
+                  key: 'mentor_api_key_after_trial',
+                  icon: 'key-outline',
+                  label: t('spotApiKeyLabel'),
+                  tip: t('spotApiKeyTip'),
+                  accent: '#fbbf24',
+                  rect,
+                  placement: 'below',
+                },
+              ]);
+              setKeyHintSpotVisible(true);
+            }, 300);
+          }
+        }}
+        onUpgradePro={() => navigate('Pro')}
+        onVerified={(validKey) => {
+          setApiKey(validKey);
+          setSelectedModel('openai/gpt-oss-120b');
+          setHasValidGroqKey(true);
+          Storage.remove('@lingua_key_after_exhausted_pending_v1').catch(() => {});
+        }}
+      />
+    </>
+  );
+
+  if (isDesktop) {
+    const shown = messages.slice(-visibleCount);
+    return (
+      <>
+        <MentorPage
+          title={nativeLang === 'en' ? 'Turkish Mentor' : 'English Mentor'} isPro={isPro} cefr={userCefr} prompts={levelQuickPrompts} hasKey={hasValidGroqKey} thinking={loading}
+          messages={shown.map((m, i) => { const id = String(m.id); return { key: id || `m${i}`, id: m.id, content: m.content, mine: m.sender === currentUsername, text: m.content, mistakes: m.sender === currentUsername ? corrections[m.content] : undefined, at: m.created_at || m.createdAt, translation: m.translation, open: openTranslationIds[id], translating: translatingMsgIds[id], error: translationErrors[id] }; })}
+          older={{ hasOlder: visibleCount < messages.length, onOlder: () => setVisibleCount((n) => Math.min(messages.length, n + 25)) }}
+          text={inputText} onText={setInputText} onSend={() => handleSend()} onWord={handleWordTap} onTranslate={handleToggleTranslation}
+          trial={!isPro && !hasValidGroqKey && !support.quiet ? { remaining: practiceTrialRemaining, limit: practiceTrialLimit } : null}
+          onKey={() => { setAccessDirectKey(true); setAccessModal(true); }}
+          failed={unanswered && { text: aiFailedText(effectiveUiLang), label: retryLabel(effectiveUiLang), onRetry: retryUnanswered }} support={support.shown && supportText(effectiveUiLang)} serious={support.quiet} quiet={quietNote}
+        />
+        {windows}
+      </>
     );
   }
 
@@ -631,10 +732,11 @@ export default function MentorScreen() {
       >
         <Header
           title="AI Mentor"
+          showProBadge={!support.quiet} // [web]
           gradientColors={theme.header}
           accentColor={theme.accent}
           rightElement={
-            !isPro ? (
+            !isPro && !support.quiet ? (
               <View ref={mentorKeyBtnRef} collapsable={false}>
               <TouchableOpacity
                 onPress={() => {
@@ -700,8 +802,12 @@ export default function MentorScreen() {
           </View>
         )}
 
+        {unanswered && !loading && <AiRetry theme={theme} text={aiFailedText(effectiveUiLang)} label={retryLabel(effectiveUiLang)} onPress={retryUnanswered} />}
+        {support.shown && <SupportNote theme={theme} text={supportText(effectiveUiLang)} link={supportLink(effectiveUiLang)} />}
+        {quietNote && <QuietNote theme={theme} {...quietNote} />}
+
         {/* Shared 4-Turn Free Practice Trial Bar */}
-        {!isPro && !hasValidGroqKey && (
+        {!isPro && !hasValidGroqKey && !support.quiet && (
           <PracticeTrialBanner
             variant="bar"
             remaining={practiceTrialRemaining}
@@ -784,53 +890,7 @@ export default function MentorScreen() {
         </View>
       </Modal>
 
-      <WordLookupModal
-        visible={Boolean(lookupTarget)}
-        word={lookupTarget?.word || ''}
-        contextSentence={lookupTarget?.contextSentence || ''}
-        apiKey={apiKey}
-        onClose={() => setLookupTarget(null)}
-      />
-      <PracticeAccessModal
-        visible={accessModal}
-        exhausted={!isPro && !hasValidGroqKey && practiceTrialRemaining === 0}
-        initialShowKey={accessDirectKey}
-        title={nativeLang === 'en' ? 'Turkish Mentor' : 'English Mentor'}
-        subtitle={t('groqSetupSubMentor')}
-        theme={theme}
-        t={t}
-        onClose={async (completedAction) => {
-          setAccessModal(false);
-          if (!completedAction && !isPro && !hasValidGroqKey && practiceTrialRemaining === 0) {
-            const done = await Storage.get('@lingua_key_after_exhausted_done_v1', false).catch(() => false);
-            if (done) return;
-            setTimeout(async () => {
-              const rect = await measureRectInWindow(mentorKeyBtnRef.current);
-              if (!rect) return;
-              await Storage.set('@lingua_key_after_exhausted_done_v1', true).catch(() => {});
-              setKeyHintSpotSteps([
-                {
-                  key: 'mentor_api_key_after_trial',
-                  icon: 'key-outline',
-                  label: t('spotApiKeyLabel'),
-                  tip: t('spotApiKeyTip'),
-                  accent: '#fbbf24',
-                  rect,
-                  placement: 'below',
-                },
-              ]);
-              setKeyHintSpotVisible(true);
-            }, 300);
-          }
-        }}
-        onUpgradePro={() => navigate('Pro')}
-        onVerified={(validKey) => {
-          setApiKey(validKey);
-          setSelectedModel('llama-3.3-70b-versatile');
-          setHasValidGroqKey(true);
-          Storage.remove('@lingua_key_after_exhausted_pending_v1').catch(() => {});
-        }}
-      />
+      {windows}
       <SpotlightOverlay
         visible={keyHintSpotVisible}
         useModal

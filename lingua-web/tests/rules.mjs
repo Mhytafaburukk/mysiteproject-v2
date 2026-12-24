@@ -137,5 +137,15 @@ for (const c of ['moderation', 'ai_trials', 'email_challenges', 'signup_grants',
   await deny(`${c}: read`, get(A, `/${c}/A`));
   await deny(`${c}: write`, set(A, `/${c}/A`, { a: 1 }));
 }
+console.log('Paddle records: the server only');
+for (const [col, id] of [['billing_subscriptions', 'sub_1'], ['billing_events', 'evt_1']]) {
+  await set('admin', `/${col}/${id}`, { uid: 'A', status: 'active' });
+  await deny(`${col}: read`, get(A, `/${col}/${id}`));
+  await deny(`${col}: list`, find(A, col, { uid: 'A' }));
+  await deny(`${col}: write`, set(A, `/${col}/${id}`, { uid: 'A', status: 'active' }));
+}
+await deny('give myself Pro', set(A, '/subscriptions/A', { isPro: true, status: 'active' }));
+await deny('give myself Pro in the profile', set(A, '/users/Ali', { isPro: true }));
+
 console.log(`\n${count - failed}/${count} passed`);
 process.exit(failed ? 1 : 0);

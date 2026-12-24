@@ -1,3 +1,5 @@
+const { paddleConfig } = require('./paddle');
+
 // Reads and checks the settings. Nothing falls back to another project's values.
 const REQUIRED = [
   'FIREBASE_PROJECT_ID', 'FIREBASE_SERVICE_ACCOUNT_JSON', 'FIREBASE_WEB_API_KEY', 'WEB_APP_URL',
@@ -60,6 +62,7 @@ function loadConfig(env = process.env) {
     groqKeys: [...new Set(value('GROQ_API_KEYS').split(/[\s,;]+/).filter(Boolean))],
     geminiKey: value('GEMINI_API_KEY'),
     publicUrl: (value('PUBLIC_SERVER_URL') || value('RENDER_EXTERNAL_URL')).replace(/\/+$/, ''),
+    ...paddleConfig(value), // null while Paddle is not set up; the server runs without it
     port: Number(value('PORT')) || 5001,
   };
 }

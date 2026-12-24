@@ -8,7 +8,7 @@ export const SCENARIOS = [
     levelCategory: "free",
     isFreeTalk: true,
     difficulty: "All Levels • Open Conversation",
-    role: "Alex - Native Conversation Partner (Warm, witty, curious friend who adapts effortlessly to your chosen language & CEFR level)",
+    role: "Alex - AI Conversation Partner (Warm, witty, curious friend who adapts effortlessly to your chosen language & CEFR level)",
     voiceConfig: {
       gender: 'female',
       orpheusVoice: 'autumn',

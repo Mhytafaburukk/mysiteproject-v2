@@ -3,10 +3,15 @@ import React from 'react';
 import { Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '../../../context/ThemeContext';
+import { useIsDesktop } from '../../../hooks/useWebLayout';
+import { HintDialog } from '../../../web/dialogs';
 
 export default function HintModal({ task, onClose, onUseHint, t }) {
   const { getPageTheme } = useTheme();
   const theme = getPageTheme('VideoCall');
+
+  const isDesktop = useIsDesktop(); // [web]
+  if (isDesktop) return <HintDialog task={task} onClose={onClose} onUseHint={onUseHint} />;
 
   return (
     <Modal visible={Boolean(task)} transparent animationType="fade" onRequestClose={onClose}>

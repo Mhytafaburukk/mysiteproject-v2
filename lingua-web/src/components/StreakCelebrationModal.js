@@ -22,7 +22,11 @@ const WEEKDAY_LABELS = {
   en: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
 };
 
+import StreakDialog from '../web/StreakDialog';
+import { useIsDesktop } from '../hooks/useWebLayout';
+
 export default function StreakCelebrationModal() {
+  const isDesktop = useIsDesktop(); // [web]
   const { streakCelebration, dismissStreakCelebration, isPro } = useAuth();
   const { nativeLang, t } = useLanguage();
   const { getPageTheme } = useTheme();
@@ -78,6 +82,8 @@ export default function StreakCelebrationModal() {
   const todayMonIdx = (new Date().getDay() + 6) % 7;
   const activeSpan = Math.min(todayMonIdx + 1, streakCount);
   const startActiveIdx = todayMonIdx - activeSpan + 1;
+
+  if (isDesktop) return <StreakDialog streak={streakCount} from={startActiveIdx} today={todayMonIdx} onClose={dismissStreakCelebration} />;
 
   const ring1Scale = periodicPulse(fxClock, 0, 0.72, (p) => 0.85 + (1.72 - 0.85) * (1 - Math.pow(1 - p, 3)));
   const ring1Opacity = periodicPulse(fxClock, 0, 0.72, (p, active) => (!active ? 0 : 0.52 * (1 - p)));

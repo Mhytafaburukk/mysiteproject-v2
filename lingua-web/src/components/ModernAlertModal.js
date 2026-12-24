@@ -12,6 +12,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useTheme } from '../context/ThemeContext';
 import { useNav } from '../context/NavigationContext';
+import { useIsDesktop } from '../hooks/useWebLayout';
+import { AlertDialog } from '../web/dialogs';
 
 export default function ModernAlertModal({
   visible = false,
@@ -31,7 +33,9 @@ export default function ModernAlertModal({
   const { currentScreen } = useNav();
   const theme = getPageTheme(currentScreen);
 
+  const isDesktop = useIsDesktop(); // [web]
   if (!visible) return null;
+  if (isDesktop) return <AlertDialog {...{ title, message, icon, confirmText, cancelText, destructive, loading, onConfirm, onCancel, children }} />;
 
   const resolvedIconColor = iconColor || (theme.isLight ? theme.accentStrong : '#38bdf8');
   const badgeColor = destructive ? (theme.danger || '#f43f5e') : resolvedIconColor;

@@ -45,6 +45,9 @@ import { useNav } from '../context/NavigationContext';
 import TappableText from './TappableText';
 import WordLookupModal from './WordLookupModal';
 
+import PlacementDialog from '../web/PlacementDialog';
+import { useIsDesktop } from '../hooks/useWebLayout';
+
 const STAGE_ORDER = ['grammarVocab', 'reading', 'listening', 'writing', 'speaking'];
 
 export default function PlacementTestModal({
@@ -56,6 +59,7 @@ export default function PlacementTestModal({
   levelUpTarget = null,
   quickMode = false,
 }) {
+  const isDesktop = useIsDesktop(); // [web]
   const { getPageTheme } = useTheme();
   const { currentScreen } = useNav();
   const theme = getPageTheme(currentScreen);
@@ -600,6 +604,27 @@ export default function PlacementTestModal({
       <Text style={styles.dontKnowText}>Bilmiyorum (Tahmin Etme)</Text>
     </TouchableOpacity>
   );
+
+  // [web] Desktop window; same questions and scoring.
+  if (isDesktop) {
+    const pick = (item, onPick, onNext, last, label, extra) => item && {
+      text: item.q, options: item.options, correct: item.correct, explanation: item.trExplanation, picked: pickedOpt, unknown: ADAPTIVE_CONFIG.dontKnowOptionValue, onPick, onNext, last, label, ...extra,
+    };
+    const question = stage === 'grammarVocab' ? pick(currentAdaptiveQ, handlePickAdaptive, handleAdvanceAdaptive, adaptiveShouldStop, `${isTr ? 'Soru' : 'Question'} ${adaptiveSession.history.length + (pickedOpt === null ? 1 : 0)}, ${currentAdaptiveQ?.level}`)
+      : stage === 'reading' ? pick(activeReadingQ, handlePickReading, handleAdvanceReading, readingIdx + 1 >= readingQuestions.length, `${isTr ? 'Soru' : 'Question'} ${readingIdx + 1}/${readingQuestions.length}`, { passage: activeReadingQ?.passageText, passageTitle: activeReadingQ?.passageTitle })
+        : stage === 'listening' ? pick(activeListeningQ, handlePickListening, handleAdvanceListening, listeningIdx + 1 >= listeningBank.length, `${isTr ? 'Soru' : 'Question'} ${listeningIdx + 1}/${listeningBank.length}`, { audio: { played: hasPlayedAudio, replayed: replayUsed, onPlay: handlePlayListening } }) : null;
+    return (
+      <>
+        <PlacementDialog
+          open={visible} onClose={onClose} target={levelUpTarget} stage={stage} stageNo={stageIdx + 1} progress={totalProgressPct} question={question} result={finalResult}
+          onRefresh={() => fetchFreshGroqExamPack(true)} refreshing={refreshingPack} onWord={(word, context) => setLookupState({ visible: true, word, context })}
+          writing={stage === 'writing' && activeWritingTask ? { ...activeWritingTask, text: writingText, onText: setWritingText, busy: writingBusy, onSubmit: handleSubmitWriting, onSkip: handleSkipWriting } : null}
+          speaking={stage === 'speaking' && activeSpeakingTask ? { title: activeSpeakingTask.title, instruction: activeSpeakingTask.instruction, text: activeSpeakingTask.mode === 'read_aloud' ? activeSpeakingTask.targetSentence : activeSpeakingTask.questionPrompt, recording: isRecording, busy: isEvaluatingVoice, error: voiceErrorMsg, result: currentVoiceEval, onStart: handleStartVoice, onStop: handleStopVoice, onNext: handleNextSpeaking, onSkip: handleSkipSpeaking } : null}
+        />
+        <WordLookupModal visible={lookupState.visible} word={lookupState.word} contextSentence={lookupState.context} saveOnlyMode onClose={() => setLookupState({ visible: false, word: '', context: '' })} />
+      </>
+    );
+  }
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>

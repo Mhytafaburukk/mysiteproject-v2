@@ -37,7 +37,7 @@ export const wordgenFeatures = {
     }
 
     const targetLangName = TRANSLATION_LANG_NAMES[targetLang] || 'Turkish';
-    const res = await this._callGroqChatRaw({
+    const res = await this._callGroqChatRaw({ feature: 'translate',
       apiKey: userKey,
       messages: [
         {
@@ -144,7 +144,7 @@ export const wordgenFeatures = {
       fallback: null,
       maxRetries: 1,
       callFn: (attempt, prevErr) =>
-        this._callGroqChatRaw({
+        this._callGroqChatRaw({ feature: 'lookup',
           apiKey: userKey,
           jsonMode: true,
           messages: [
@@ -186,7 +186,7 @@ export const wordgenFeatures = {
       return finalRes;
     }
 
-    return { ok: false, error: validated.error || 'Anlam bulunamadı.' };
+    return { ok: false, error: '' }; // [web] the caller shows its own message, not the validation text
   },
 
   async getWordExamples({ word, meaning = '', targetLang = 'tr', learningLang = '', cefrLevel = 'B1', username = '', apiKey = '' }) {
@@ -209,7 +209,7 @@ export const wordgenFeatures = {
       fallback: null,
       maxRetries: 1,
       callFn: (attempt, prevErr) =>
-        this._callGroqChatRaw({
+        this._callGroqChatRaw({ feature: 'examples',
           apiKey: userKey,
           jsonMode: true,
           messages: [
@@ -251,7 +251,7 @@ export const wordgenFeatures = {
       fallback: null,
       maxRetries: 1,
       callFn: (attempt, prevErr) =>
-        this._callGroqChatRaw({
+        this._callGroqChatRaw({ feature: 'wordPack',
           apiKey: userKey,
           jsonMode: true,
           messages: [
@@ -307,7 +307,7 @@ Respond ONLY with valid JSON: {"words": [{"word": "english word", "meaning": "${
     const avoidStr = (excludeWords || []).slice(0, 40).join(', ');
     const targetBand = `${cefrLevel || 'B1'}–${nextCefr || 'B2'}`;
 
-    const res = await this._callGroqChatRaw({
+    const res = await this._callGroqChatRaw({ feature: 'quiz',
       apiKey: userKey,
       messages: [
         {
@@ -385,7 +385,7 @@ Respond with ONLY a valid JSON array (no markdown fences, no commentary) in this
     const avoidStr = (excludeWords || []).slice(0, 40).join(', ');
     const targetBand = `${cefrLevel || 'B1'}–${nextCefr || 'B2'}`;
 
-    const res = await this._callGroqChatRaw({
+    const res = await this._callGroqChatRaw({ feature: 'quiz',
       apiKey: userKey,
       messages: [
         {
@@ -481,7 +481,7 @@ Return ONLY valid JSON with these exact keys:
   "grammarTip": "clear 1-2 sentence explanation in ${targetLangName}",
   "grammarEx": "natural English example sentence demonstrating this grammar point"
 }${attempt > 0 ? `\nFix JSON error: ${prevErr}` : ''}`;
-        return this._callGroqChatRaw({
+        return this._callGroqChatRaw({ feature: 'coach',
           messages: [{ role: 'user', content: prompt }],
           jsonMode: true,
           temperature: 0.75,

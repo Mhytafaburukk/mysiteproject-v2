@@ -69,7 +69,7 @@ export default function GroqApiGate({
       }
 
       await Storage.setUserGroqApiKey(user?.username, trimmed);
-      await Storage.set(Storage.KEYS.AI_MODEL, 'llama-3.3-70b-versatile');
+      await Storage.set(Storage.KEYS.AI_MODEL, 'openai/gpt-oss-120b');
       setStatus({ type: 'success', text: t('groqVerifiedOpening') });
       if (onVerified) {
         onVerified(trimmed);

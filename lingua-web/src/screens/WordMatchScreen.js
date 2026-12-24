@@ -13,6 +13,8 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
+import { useIsDesktop } from '../hooks/useWebLayout';
+import MatchView from '../web/pages/MatchView';
 import { useNav } from '../context/NavigationContext';
 import Header from '../components/Header';
 import LinguaMascot from '../components/LinguaMascot';
@@ -26,6 +28,7 @@ export default function WordMatchScreen({ embedded = false }) {
   const { getPageTheme } = useTheme();
   const { screenParams, navigate } = useNav();
   const theme = getPageTheme('WordMatch');
+  const isDesktop = useIsDesktop();
 
   const practiceSource = screenParams?.practiceSource;
   const savedDeck = useMemo(() => {
@@ -178,6 +181,32 @@ export default function WordMatchScreen({ embedded = false }) {
 
   const isRoundComplete = roundWords.length > 0 && matchedPairs.length === roundWords.length;
 
+  const adModal = (
+    <AdInterstitialModal
+      visible={showAdModal && !streakCelebration}
+      isPro={isPro}
+      onClose={() => setShowAdModal(false)}
+      onUpgradePro={() => {
+        setShowAdModal(false);
+        navigate('Pro');
+      }}
+    />
+  );
+
+  if (isDesktop) {
+    return (
+      <>
+        <MatchView
+          deck={isLearnedDeck ? t('learnedPracticeBadge') : isSavedMode ? t('savedPracticeBadge') : ''}
+          words={roundWords} meanings={shuffledMeanings} matched={matchedPairs} word={selectedWord} meaning={selectedMeaning}
+          wrong={mismatchError} round={roundNumber} score={roundScore} done={isRoundComplete} isPro={isPro}
+          onWord={handleSelectWord} onMeaning={handleSelectMeaning} onNext={() => setRoundNumber((prev) => prev + 1)}
+        />
+        {adModal}
+      </>
+    );
+  }
+
   return (
     <LinearGradient
       colors={embedded ? ['transparent', 'transparent', 'transparent'] : theme.bg}
@@ -315,15 +344,7 @@ export default function WordMatchScreen({ embedded = false }) {
         )}
       </ScrollView>
 
-      <AdInterstitialModal
-        visible={showAdModal && !streakCelebration}
-        isPro={isPro}
-        onClose={() => setShowAdModal(false)}
-        onUpgradePro={() => {
-          setShowAdModal(false);
-          navigate('Pro');
-        }}
-      />
+      {adModal}
     </LinearGradient>
   );
 }

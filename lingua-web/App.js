@@ -2,13 +2,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { View, StyleSheet, TouchableOpacity, Text, Platform, BackHandler, Animated, Easing } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import SiteShell from './src/web/SiteShell';
+import { useIsDesktop } from './src/hooks/useWebLayout';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 
 import { AuthProvider, useAuth } from './src/context/AuthContext';
 import { LanguageProvider, useLanguage } from './src/context/LanguageContext';
 import { ThemeProvider, useTheme } from './src/context/ThemeContext';
-import { NavigationProvider, useNav } from './src/context/NavigationContext';
+import { BaseNavigation, NavigationProvider, useNav } from './src/context/NavigationContext';
 import SplashLoader from './src/components/SplashLoader';
 import SpotlightTour from './src/components/SpotlightTour';
 import StreakCelebrationModal from './src/components/StreakCelebrationModal';
@@ -57,8 +59,9 @@ const TAB_ACCENTS = {
 
 function MainNavigator() {
   const { user, loading, isPro, dismissAdminWarning, verifyProfileEmail } = useAuth();
-  const { currentScreen, baseScreen, navigate, goBack, screenParams, setTabTourDone } = useNav();
+  const { currentScreen, baseScreen, baseParams, navigate, goBack, screenParams, setTabTourDone } = useNav();
   const { isSlow } = useNetworkQuality();
+  const isDesktop = useIsDesktop(); // [web] navigation bar and wide pages from 900px
 
   // Crash reporting + D1 return analytics + Ionicons preload + launch network speed probe
   const umpRequestedRef = useRef(false);
@@ -301,19 +304,19 @@ function MainNavigator() {
       case 'Mentor':
         return <MentorScreen />;
       case 'DirectMessage':
-        return <DirectMessageScreen />;
+        return isDesktop ? <SohbetlerScreen /> : <DirectMessageScreen />;
       case 'Sohbetler':
         return <SohbetlerScreen />;
       case 'Chat':
-        return screenParams?.partner === 'English_Mentor' || !screenParams?.partner ? (
+        return baseParams?.partner === 'English_Mentor' || !baseParams?.partner ? (
           <MentorScreen />
         ) : (
           <DirectMessageScreen />
         );
       case 'MockInterview':
-        return <MockInterviewScreen />;
+        return <MockInterviewScreen key={baseParams?.mode || ''} />;
       case 'VideoCall':
-        return <VideoCallScreen />;
+        return <VideoCallScreen key={baseParams?.scenarioId || baseParams?.customScenarioObj?.id || ''} />;
       case 'Progress':
         return <ProgressScreen />;
       case 'DailyReview':
@@ -339,6 +342,14 @@ function MainNavigator() {
             <AuthScreen />
           )}
         </View>
+      ) : isDesktop ? (
+        <SiteShell fixed={['Sohbetler', 'DirectMessage', 'Mentor', 'Chat'].includes(currentScreen) || (currentScreen === 'MockInterview' && Boolean(screenParams?.mode)) || (currentScreen === 'VideoCall' && Boolean(screenParams?.scenarioId || screenParams?.customScenarioObj) && screenParams?.scenarioId !== 'yeni')}>
+          {/* Pro keeps the page it was opened from mounted, so a running practice is not lost. */}
+          {(currentScreen !== 'Pro' || baseScreen !== 'Dashboard') && (
+            <div hidden={currentScreen === 'Pro'} className="page-body"><BaseNavigation>{renderScreenByName(baseScreen)}</BaseNavigation></div>
+          )}
+          {currentScreen === 'Pro' && <ProScreen />}
+        </SiteShell>
       ) : (
         <SafeAreaView style={[styles.safeContainer, isLightScreen && { backgroundColor: activeTheme?.bg?.[0] || '#f8fafc' }]} edges={['top', 'left', 'right']}>
           <StatusBar
@@ -356,7 +367,7 @@ function MainNavigator() {
               },
             ]}
           >
-            {renderScreenByName(currentScreen === 'Pro' ? (baseScreen || 'Dashboard') : currentScreen)}
+            <BaseNavigation>{renderScreenByName(baseScreen || 'Dashboard')}</BaseNavigation>
           </Animated.View>
 
           {currentScreen === 'Pro' && (
@@ -520,7 +531,7 @@ function MainNavigator() {
         }}
       />
       <SpotlightTour
-        visible={Boolean(user) && spotlightVisible && !hideBottomBar}
+        visible={Boolean(user) && !isDesktop && spotlightVisible && !hideBottomBar}
         tabLayouts={tabLayouts}
         topInset={insets.top}
         bottomInset={Math.max(insets.bottom, Platform.OS === 'ios' ? 24 : 28) + 6}

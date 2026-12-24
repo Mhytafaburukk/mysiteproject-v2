@@ -32,7 +32,11 @@ const AUTONYMS = {
 
 const LANG_ORDER = ['en', 'tr', 'de', 'es', 'fr', 'it', 'ru'];
 
+import OnboardingPage from '../web/pages/OnboardingPage';
+import { useIsDesktop } from '../hooks/useWebLayout';
+
 export default function OnboardingScreen({ onComplete }) {
+  const isDesktop = useIsDesktop(); // [web]
   const { nativeLang, learningLang, languages, setLanguages, t } = useLanguage();
   const { getPageTheme } = useTheme();
   const theme = getPageTheme('Onboarding');
@@ -94,6 +98,16 @@ export default function OnboardingScreen({ onComplete }) {
 
   const topPad = Math.max(insets.top, 20) + 8;
   const bottomPad = Math.max(insets.bottom, 22) + 10;
+
+  if (isDesktop) {
+    return (
+      <OnboardingPage
+        {...{ step, nativeLang, learningLang, consentError }} onStep={setStep} languages={LANG_ORDER.map((code) => languages[code]).filter(Boolean)}
+        onNative={handleSelectNative} onLearning={handleSelectLearning} consent={aiConsent} onFinish={handleFinish}
+        onConsent={() => { if (!aiConsent) setConsentError(false); setAiConsent(!aiConsent); }}
+      />
+    );
+  }
 
   return (
     <LinearGradient

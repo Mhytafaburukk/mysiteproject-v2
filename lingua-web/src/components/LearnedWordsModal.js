@@ -16,12 +16,14 @@ import { useTheme } from '../context/ThemeContext';
 import { useNav } from '../context/NavigationContext';
 import { speakWord } from '../services/speech';
 import AIService from '../services/aiService';
+import { useIsDesktop } from '../hooks/useWebLayout';
+import LearnedWords from '../web/LearnedWords';
 import GAP_FILL_SENTENCES, {
   getGapFillWordMeaning,
   isFullSentenceMeaning,
 } from '../data/gapFillSentences';
 
-export default function LearnedWordsModal({ visible, onClose }) {
+export default function LearnedWordsModal({ visible, onClose, inline }) {
   const {
     user,
     isPro,
@@ -224,6 +226,19 @@ export default function LearnedWordsModal({ visible, onClose }) {
     const useMatch = learnedItems.length >= 2 && Math.random() < 0.5;
     startPractice(useMatch ? 'WordMatch' : 'WordQuiz');
   };
+
+  const isDesktop = useIsDesktop(); // [web] a page section (inline) or a window
+  if (isDesktop) {
+    return (
+      <LearnedWords
+        {...{ inline, onClose, isPro, isFavorite, toggleFavorite, expandedExamples, examplesMap, loadingExampleKey }}
+        open={visible} words={learnedItems} total={knownWords} onPractice={startPractice} onExamples={handleToggleExamples}
+        onSpeak={(item) => speakWord(item.learningWord, item.sourceLang || effectiveLearningLang || 'en')}
+        onRemove={(item) => dismissLearnedWord(item.enWord || item.learningWord || item.word)}
+        onStart={() => { onClose?.(); navigate('WordQuiz'); }}
+      />
+    );
+  }
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>

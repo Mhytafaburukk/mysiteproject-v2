@@ -36,9 +36,7 @@ import MascotTipBanner from '../components/MascotTipBanner';
 import LinguaMascot from '../components/LinguaMascot';
 import AdInterstitialModal from '../components/AdInterstitialModal';
 import { speakWord, stopSpeech, isSpeechPlayingAsync, resetSpeechSessionLock } from '../services/speech';
-import Api from '../services/api';
 import AIService from '../services/aiService';
-import { formatFriendlyNetworkError } from '../services/ai/clients/proxy';
 import { useNetworkQuality } from '../services/networkQuality';
 import TelemetryService from '../services/telemetryService';
 import { SCENARIOS } from '../data/scenarios';
@@ -62,6 +60,14 @@ import {
 } from '../features/videocall/utils/voiceConstants';
 import { computeRealisticSessionScores as computeRealisticSessionScoresPure } from '../features/videocall/utils/sessionScoring';
 import HintModal from '../features/videocall/components/HintModal';
+import { useIsDesktop } from '../hooks/useWebLayout';
+import ScenariosPage, { ScenarioForm } from '../web/pages/ScenariosPage';
+import ScenarioTalk from '../web/pages/ScenarioTalk';
+import { AiRetry, QuietNote, SupportNote } from '../components/AiRetry';
+import { aiFailedText, retryLabel, farewellMore, farewellText, supportLink, supportText } from '../services/aiNotes';
+import GentleEnd from '../components/GentleEnd';
+import { languageOf } from '../services/ai/safety.js';
+import useSupport from '../hooks/useSupport';
 
 export default function VideoCallScreen() {
   const {
@@ -71,7 +77,6 @@ export default function VideoCallScreen() {
     nextCefr = 'B2',
     freeTalkRemaining,
     FREE_LIMITS,
-    consumeFreeTalkQuota,
     recordStreakActivity,
     practiceTrialRemaining = 4,
     practiceTrialLimit = 4,
@@ -79,7 +84,7 @@ export default function VideoCallScreen() {
     syncPracticeTrialFromPayload,
     refreshPracticeTrialStatus,
   } = useAuth();
-  const { goBack, navigate, screenParams } = useNav();
+  const { goBack, navigate, replaceParams, screenParams } = useNav();
   const { t, nativeLang, effectiveUiLang, languages } = useLanguage();
   const isTr = effectiveUiLang === 'tr';
   const { getPageTheme } = useTheme();
@@ -87,11 +92,16 @@ export default function VideoCallScreen() {
   const insets = useSafeAreaInsets();
 
   // Aktif Senaryo: Kullanıcı seçmeden otomatik başlamaz (screenParams.scenarioIdx gelirse o seçilir)
-  const initialIdx = typeof screenParams?.scenarioIdx === 'number' ? screenParams.scenarioIdx : null;
+  const isDesktop = useIsDesktop(); // [web]
+  const wantedId = screenParams?.scenarioId || ''; // [web] /senaryolar/<id>
+  const wantedIdx = wantedId ? SCENARIOS.findIndex((s) => s.id === wantedId) : -1;
+  const initialIdx = typeof screenParams?.scenarioIdx === 'number' ? screenParams.scenarioIdx : wantedIdx >= 0 ? wantedIdx : null;
   const [selectedScenarioIdx, setSelectedScenarioIdx] = useState(initialIdx);
   const [customScenario, setCustomScenario] = useState(null);
+  const resetToList = () => (replaceParams ? replaceParams({}) : navigate('VideoCall'));
   const [savedCustomScenarios, setSavedCustomScenarios] = useState([]);
-  const [customBuilderModal, setCustomBuilderModal] = useState(false);
+  const [customBuilderModal, setCustomBuilderModal] = useState(wantedId === 'yeni' && isPro);
+  const [builderError, setBuilderError] = useState(''); // [web]
   const [creatingCustomScenario, setCreatingCustomScenario] = useState(false);
   const [customRoleInput, setCustomRoleInput] = useState('');
   const [customSettingInput, setCustomSettingInput] = useState('');
@@ -116,12 +126,22 @@ export default function VideoCallScreen() {
 
   useEffect(() => {
     Storage.getUserCustomScenarios(user?.username)
-      .then((list) => setSavedCustomScenarios(Array.isArray(list) ? list : []))
+      .then((list) => {
+        setSavedCustomScenarios(Array.isArray(list) ? list : []);
+        if (!wantedId || wantedId === 'yeni' || wantedIdx >= 0) return;
+        const own = (list || []).find((s) => s.id === wantedId);
+        if (own) {
+          setCustomScenario(own);
+          setSelectedScenarioIdx('custom');
+        } else {
+          resetToList();
+        }
+      })
       .catch(() => { });
   }, [user?.username]);
 
   useEffect(() => {
-    if (selectedScenarioIdx !== null || hasScrolledLobby) {
+    if (isDesktop || selectedScenarioIdx !== null || hasScrolledLobby) {
       lobbyArrowAnim.setValue(0);
       return undefined;
     }
@@ -166,6 +186,7 @@ export default function VideoCallScreen() {
   const [sessionTasks, setSessionTasks] = useState(scenario.tasks || []);
   const [isTasksExpanded, setIsTasksExpanded] = useState(false);
   const [allUserMistakes, setAllUserMistakes] = useState([]);
+  const [gentleEnd, setGentleEnd] = useState(false); // [web] the end of a hard talk, instead of the report
   const [allTasksCompleted, setAllTasksCompleted] = useState(false);
   const [continuedAfterDone, setContinuedAfterDone] = useState(false);
   const targetPracticeLang = nativeLang === 'en' ? 'tr' : 'en';
@@ -195,6 +216,8 @@ export default function VideoCallScreen() {
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [micStatusMsg, setMicStatusMsg] = useState(null);
+  const [unanswered, setUnanswered] = useState(null); // [web] { id, text } or { recording } that the AI did not answer
+  const support = useSupport(); // [web]
 
   // Groq API Key Zorunluluk & Ayar Modalı
   const [groqChecked, setGroqChecked] = useState(false);
@@ -218,7 +241,7 @@ export default function VideoCallScreen() {
   }, [groqChecked, showTrialUi]);
 
   useEffect(() => {
-    if (!groqChecked || selectedScenarioIdx !== null || customBuilderModal) {
+    if (isDesktop || !groqChecked || selectedScenarioIdx !== null || customBuilderModal) {
       return undefined;
     }
     let active = true;
@@ -285,6 +308,7 @@ export default function VideoCallScreen() {
   }, [groqChecked, hasValidGroqKey, isPro, selectedScenarioIdx, customBuilderModal]);
 
   const showPostExhaustionKeySpotlight = async () => {
+    if (isDesktop) return;
     const alreadyDone = await Storage.get('@lingua_key_after_exhausted_done_v1', false).catch(() => false);
     if (alreadyDone || isPro || hasValidGroqKey) {
       await Storage.remove('@lingua_key_after_exhausted_pending_v1').catch(() => { });
@@ -371,7 +395,6 @@ export default function VideoCallScreen() {
   const forceTranscriptScrollRef = useRef(false);
   const textInputRef = useRef(null);
   const completedTaskIdsRef = useRef([]);
-  const turnsOnCurrentTaskRef = useRef(0);
   const sessionVoiceKeyRef = useRef('');
   const sessionTasksRef = useRef(scenario.tasks || []);
   const allTasksCompletedRef = useRef(false);
@@ -613,7 +636,7 @@ export default function VideoCallScreen() {
   }, []);
 
   const startListening = async () => {
-    if (busyRef.current || recorderState.isRecording || (allTasksCompleted && !continuedAfterDone)) return;
+    if (busyRef.current || recorderState.isRecording || (allTasksCompleted && !continuedAfterDone && !support.careful())) return;
     busyRef.current = true;
     try {
       const perm = await requestRecordingPermissionsAsync();
@@ -652,142 +675,112 @@ export default function VideoCallScreen() {
     try {
       await recorder.stop();
       await new Promise((r) => setTimeout(r, 150));
-      if (!isMountedRef.current) return;
-      const audioUri = recorder.uri;
-      const apiKey = (savedApiKey || (await Storage.getUserGroqApiKey(user?.username)) || '').trim();
-      if (!audioUri || !isMountedRef.current) return;
+    } catch (_) { }
+    busyRef.current = false;
+    if (!isMountedRef.current) return;
+    if (!recorder.uri) { setIsTranscribing(false); return; }
+    await sendRecording({ audioUri: recorder.uri, spokenDurationMs: Math.max(0, (lastLoudRef.current || Date.now()) - recordStartRef.current) });
+  };
 
-      const MIME_MAP = {
-        wav: 'audio/wav',
-        '3gp': 'audio/3gpp',
-        webm: 'audio/webm',
-        caf: 'audio/x-caf'
-      };
-      const ext = audioUri.split('?')[0].split('.').pop()?.toLowerCase();
-      const mimeType = MIME_MAP[ext] || 'audio/mp4';
-
-      const history = conversation.slice(-8).map((m) => ({
-        role: m.sender === 'You' || m.sender === user?.username ? 'user' : 'assistant',
-        content: (m.content || '').replace(/^"([\s\S]*)"$/, '$1').trim()
-      }));
-
-      const spokenDurationMs = Math.max(0, (lastLoudRef.current || Date.now()) - recordStartRef.current);
-
-      const res = await AIService.evaluateRoleplayAudio({
-        audioUri,
-        mimeType,
-        scenario: { ...scenario, tasks: sessionTasksRef.current },
-        history,
-        completedTaskIds: completedTaskIdsRef.current,
-        turnsOnCurrentTask: turnsOnCurrentTaskRef.current,
-        apiKey,
-        spokenDurationMs,
-        freeTalkLevel: freeTalkLevelRef.current,
-        freeTalkLang: freeTalkLangRef.current,
-        learningLang: targetPracticeLang,
-        nativeLang,
-        isPro
+  // [web] What an answer changes, for typed and spoken messages alike.
+  const acceptAnswer = (res, text, priorUserCount, gentle) => {
+    setMicStatusMsg(null);
+    setUnanswered(null);
+    receiveAiResponse(res.reply, res.tone);
+    if (res.needsSupport) return; // [web] no turn, goal, streak, correction or statistics from such a message
+    if (showTrialUi && consumePracticeTrial) (res.practiceTrial || res.farewell === undefined) && consumePracticeTrial(res.practiceTrial).catch(() => { });
+    if (gentle) { setAllUserMistakes((prev) => [...prev, ...(res.userMistakes || [])]); return; } // kept for the end; no goals, scores or statistics
+    if (scenario.isFreeTalk) {
+      if (priorUserCount + 1 >= 3 && recordStreakActivity) recordStreakActivity('free_talk');
+    } else {
+      applyTaskProgress(res);
+    }
+    if (res.userMistakes?.length > 0) {
+      setAllUserMistakes((prev) => [...prev, ...res.userMistakes]);
+      res.userMistakes.forEach((m) => {
+        Storage.recordAiTelemetry(user?.username, { scenarioMistake: { ...m, scenarioTitle: scenario.title } }).catch(() => { });
       });
+    }
+    Storage.recordAiTelemetry(user?.username, { userSentence: text, source: scenario.title, completedScenarioTitle: scenario.title }).catch(() => { });
+  };
 
+  // [web] Limits and refused keys. Returns true when the screen has already told the user what to do.
+  const explainRefusal = (res) => {
+    if (support.careful()) return false; // the help box and "try again", never an offer
+    if ((res?.trialExhausted || res?.quotaExceeded) && support.quiet) { support.endFarewell(); return true; } // no offer in the middle of a hard talk
+    if (res?.error === 'BAD_API_KEY') {
+      setMicStatusMsg(isTr ? 'Groq anahtarın kabul edilmedi. Yeni bir anahtar girebilirsin.' : 'Your Groq key was refused. You can enter a new one.');
+      setAccessDirectKey(true);
+      setApiKeyModal(true);
+      return true;
+    }
+    if (res?.trialExhausted) {
+      syncPracticeTrialFromPayload?.(res.practiceTrial || { used: practiceTrialLimit }).catch(() => { });
+      setMicStatusMsg(t('trialExhaustedSub'));
+      setAccessDirectKey(false);
+      setApiKeyModal(true);
+      return true;
+    }
+    if (res?.quotaExceeded) {
+      setMicStatusMsg(res.detail || t('trialExhaustedSub'));
+      return true;
+    }
+    return false;
+  };
+
+  const farewellOver = !hasTrialOrAccess && support.farewell === 0 && !support.serious;
+  const quietNote = farewellOver && { text: farewellText(effectiveUiLang), label: farewellMore(effectiveUiLang), onPress: () => { setAccessDirectKey(false); setApiKeyModal(true); } };
+  const openReport = () => (support.wasGentle ? setGentleEnd(true) : setReportModal(true));
+
+  const isMine = (m) => m.sender === 'You' || m.sender === user?.username;
+  const talkContext = (past) => ({
+    history: past.map((m) => ({ role: isMine(m) ? 'user' : 'assistant', content: String(m.content || '').replace(/^"([\s\S]*)"$/, '$1').trim() })),
+    scenario: { ...scenario, tasks: sessionTasksRef.current },
+    completedTaskIds: completedTaskIdsRef.current,
+    freeTalkLevel: freeTalkLevelRef.current,
+    freeTalkLang: freeTalkLangRef.current,
+    learningLang: targetPracticeLang,
+    nativeLang,
+    apiKey: savedApiKey,
+    isPro,
+    mood: support.mood(),
+  });
+
+  const sendRecording = async (recording) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setIsTranscribing(true);
+    setUnanswered(null);
+    try {
+      const ext = recording.audioUri.split('?')[0].split('.').pop()?.toLowerCase();
+      const mimeType = { wav: 'audio/wav', '3gp': 'audio/3gpp', webm: 'audio/webm', caf: 'audio/x-caf' }[ext] || 'audio/mp4';
+      const res = await AIService.evaluateRoleplayAudio({ ...talkContext(conversation), ...recording, mimeType, care: support.careful() }).catch(() => ({ error: 'AI_UNAVAILABLE' }));
       if (!isMountedRef.current) return;
-
-      if (res?.error === 'NO_API_KEY' || res?.error === 'BAD_API_KEY') {
-        setMicEnabled(false);
-        setApiKeyModal(true);
-        setMicStatusMsg(res?.detail ? res.detail : 'Please enter a valid Groq API key starting with gsk_.');
+      support.before(res?.userTranscript);
+      const gentle = support.after(res);
+      if (explainRefusal(res)) return;
+      const text = (res?.userTranscript || '').trim();
+      if (res?.silent) {
+        setMicStatusMsg(isTr ? 'Seni duyamadım. Biraz daha yakından konuşup yeniden dene.' : 'I could not hear you. Move a little closer and try again.');
         return;
       }
-
-      if (res?.error === 'QUOTA_EXCEEDED' || res?.quotaExceeded) {
-        if (res?.trialExhausted) {
-          syncPracticeTrialFromPayload?.(res.practiceTrial || { used: practiceTrialLimit }).catch(() => { });
-          setMicStatusMsg(t('trialExhaustedSub'));
-          setAccessDirectKey(false);
-          setApiKeyModal(true);
-          return;
-        }
-        setMicStatusMsg(
-          res?.detail ||
-          'Günlük sesli pratik limitinize ulaştınız. Yarın devam edebilirsiniz. Pro web’de yakında.'
-        );
-        return;
-      }
-
-      if (res?.error) {
-        setMicStatusMsg(
-          formatFriendlyNetworkError(res?.detail || res?.error, effectiveUiLang || 'tr')
-        );
-        return;
-      }
-
-      const userText = (res?.userTranscript || '').trim();
-      if (res?.silent || !userText) {
-        setMicStatusMsg('Could not hear you clearly, please speak again and tap Send.');
-        return;
-      }
-
-      if (res?.reply) {
-        setMicStatusMsg(null);
-        if (showTrialUi && consumePracticeTrial) {
-          consumePracticeTrial(res.practiceTrial).catch(() => { });
-        }
-        const userMsg = {
-          id: Date.now(),
-          sender: user?.username || 'You',
-          content: `"${userText}"`,
-          mistakes: Array.isArray(res.userMistakes) ? res.userMistakes : []
-        };
-        const priorUserCount = conversation.filter(
-          (m) => m.sender === 'You' || m.sender === user?.username
-        ).length;
-        setConversation((prev) => [...prev, userMsg]);
-        receiveAiResponse(res.reply);
-
-        if (scenario.isFreeTalk) {
-          consumeFreeTalkQuota().catch(() => { });
-          if (priorUserCount + 1 >= 3 && recordStreakActivity) {
-            recordStreakActivity('free_talk');
-          }
-        } else {
-          applyTaskProgress(res);
-        }
-        if (Array.isArray(res.userMistakes) && res.userMistakes.length > 0) {
-          setAllUserMistakes((prev) => [...prev, ...res.userMistakes]);
-          res.userMistakes.forEach((m) => {
-            Storage.recordAiTelemetry(user?.username, {
-              scenarioMistake: { ...m, scenarioTitle: scenario.title },
-            }).catch(() => { });
-          });
-        }
-        Storage.recordAiTelemetry(user?.username, {
-          userSentence: userText,
-          source: scenario.title,
-          completedScenarioTitle: scenario.title,
-        }).catch(() => { });
-      } else {
-        setMicStatusMsg(
-          formatFriendlyNetworkError(res?.detail || '', effectiveUiLang || 'tr')
-        );
-      }
-    } catch (err) {
-      if (isMountedRef.current) {
-        console.warn('Voice eval error:', err);
-        setMicStatusMsg(
-          formatFriendlyNetworkError(err?.message || '', effectiveUiLang || 'tr')
-        );
-      }
+      if (!text) { setUnanswered({ recording }); return; }
+      const id = Date.now();
+      const priorUserCount = conversation.filter(isMine).length;
+      setConversation((prev) => [...prev, { id, sender: user?.username || 'You', content: `"${text}"`, mistakes: gentle ? [] : res.userMistakes || [] }]);
+      if (res.reply) acceptAnswer(res, text, priorUserCount, gentle);
+      else setUnanswered({ id, text });
     } finally {
-      if (isMountedRef.current) {
-        setIsTranscribing(false);
-      }
+      if (isMountedRef.current) setIsTranscribing(false);
       busyRef.current = false;
     }
   };
 
   // Kullanıcı butona basarak kaydı başlatır, istediği kadar konuşur
   const handleStartRecording = async () => {
-    if ((allTasksCompleted && !continuedAfterDone) || isSpeaking || loading || isTranscribing || busyRef.current) return;
-    if (!hasTrialOrAccess) {
+    if ((allTasksCompleted && !continuedAfterDone && !support.quiet) || isSpeaking || loading || isTranscribing || busyRef.current) return;
+    if (farewellOver) return;
+    if (!hasTrialOrAccess && !support.careful() && !support.farewell) {
       setMicStatusMsg(t('trialExhaustedSub'));
       setAccessDirectKey(false);
       setApiKeyModal(true);
@@ -874,6 +867,7 @@ export default function VideoCallScreen() {
   };
 
   const resetScenarioSession = (sc, overrideLang = null) => {
+    isMountedRef.current = true; // [web] returning to the list had switched it off, so a second scenario never answered
     stopSpeech();
     try { Speech.stop(); } catch (_) { }
     resetSpeechSessionLock();
@@ -884,7 +878,6 @@ export default function VideoCallScreen() {
     sessionVoiceKeyRef.current = `${sc?.id || 'roleplay'}_${activeFtLang}_${Date.now()}`;
     sessionReportIdRef.current = `rep_vc_${Date.now()}`;
     sessionDeltaAppliedRef.current = false;
-    turnsOnCurrentTaskRef.current = 0;
 
     const initialTasks = Array.isArray(sc.tasks) ? sc.tasks : [];
     sessionTasksRef.current = initialTasks;
@@ -900,6 +893,8 @@ export default function VideoCallScreen() {
     setTranslationErrors({});
     setMicEnabled(true);
     setMicStatusMsg(null);
+    setUnanswered(null);
+    support.reset();
 
     const initialMsg = sc.isFreeTalk
       ? FREE_TALK_GREETINGS[activeFtLang] || FREE_TALK_GREETINGS.en
@@ -923,18 +918,20 @@ export default function VideoCallScreen() {
           : sc.voiceConfig?.rate || 0.95,
       });
       speakWord(initialMsg, langCode, speechOpts);
-      waitForSpeechEnd();
+      waitForSpeechEnd(initialMsg);
     }, 500);
   };
 
   // TTS/Neural ses bitene kadar isSpeaking=true kalsın (mikrofon görevlinin sesini kaydetmesin)
-  const waitForSpeechEnd = () => {
+  // [web] Some browsers never report the end, which kept the microphone locked. No text takes longer than this.
+  const waitForSpeechEnd = (text) => {
     const started = Date.now();
+    const longest = Math.min(35000, 4000 + String(text || '').length * 100);
     const check = async () => {
       if (!isMountedRef.current) return;
       let speaking = false;
       try { speaking = await isSpeechPlayingAsync(); } catch (_) { speaking = false; }
-      if ((speaking || Date.now() - started < 1800) && Date.now() - started < 35000) {
+      if ((speaking || Date.now() - started < 1800) && Date.now() - started < longest) {
         speechCheckTimerRef.current = setTimeout(check, 300);
       } else {
         speechCheckTimerRef.current = setTimeout(() => {
@@ -945,7 +942,7 @@ export default function VideoCallScreen() {
     speechCheckTimerRef.current = setTimeout(check, 300);
   };
 
-  const receiveAiResponse = (replyText) => {
+  const receiveAiResponse = (replyText, tone = '') => {
     if (!isMountedRef.current) return;
     setConversation(prev => [
       ...prev,
@@ -964,8 +961,11 @@ export default function VideoCallScreen() {
           ? CEFR_SPEECH_RATES[freeTalkLevelRef.current] || 0.95
           : scenario.voiceConfig?.rate || 0.95,
       });
-      speakWord(replyText, langCode, speechOpts);
-      waitForSpeechEnd();
+      // [web] An answer in the user's own language is read by a voice of that language.
+      const own = languageOf(replyText);
+      if (['tr', 'en'].includes(langCode) && own !== langCode) speakWord(replyText, own, { rate: speechOpts.rate });
+      else speakWord(replyText, langCode, { ...speechOpts, tone });
+      waitForSpeechEnd(replyText);
     }
   };
 
@@ -978,49 +978,8 @@ export default function VideoCallScreen() {
     const incoming = Array.isArray(res.completedTaskIds)
       ? res.completedTaskIds.map(Number).filter((id) => validIds.has(id))
       : [];
-    const incomingNew = incoming.filter((id) => !prevSet.has(id));
-    const nextSequentialTask = curTasks.find((t) => !prevSet.has(Number(t.id)));
-
-    // Defense-in-depth cap: never advance >1 goal in a single turn or jump straight to done
-    const merged = [...prev];
-    if (
-      nextSequentialTask &&
-      (incomingNew.length > 0 || (res.allTasksCompleted && prev.length >= curTasks.length - 1))
-    ) {
-      merged.push(Number(nextSequentialTask.id));
-    }
-
-    if (merged.length > prev.length) {
-      turnsOnCurrentTaskRef.current = 0;
-    } else {
-      turnsOnCurrentTaskRef.current += 1;
-    }
-
-    // Apply live AI-tailored task descriptions & hints to uncompleted tasks
-    if (Array.isArray(res.updatedTasks) && res.updatedTasks.length > 0) {
-      const mergedSet = new Set(merged);
-      const updatesById = new Map();
-      for (const u of res.updatedTasks) {
-        const uid = Number(u?.id);
-        if (validIds.has(uid) && !mergedSet.has(uid) && u?.description) {
-          updatesById.set(uid, u);
-        }
-      }
-      if (updatesById.size > 0) {
-        const nextTasks = curTasks.map((t) => {
-          const patch = updatesById.get(Number(t.id));
-          if (!patch) return t;
-          return {
-            ...t,
-            description: patch.description || t.description,
-            hints:
-              Array.isArray(patch.hints) && patch.hints.length > 0 ? patch.hints : t.hints,
-          };
-        });
-        sessionTasksRef.current = nextTasks;
-        setSessionTasks(nextTasks);
-      }
-    }
+    // [web] Exactly the goals that the answer proves done, in any order.
+    const merged = [...prev, ...incoming.filter((id) => !prevSet.has(id))];
 
     completedTaskIdsRef.current = merged;
     setCompletedTaskIds(merged);
@@ -1038,7 +997,7 @@ export default function VideoCallScreen() {
       }).catch(() => { });
       archiveCurrentSessionReport();
       reportTimerRef.current = setTimeout(() => {
-        if (isMountedRef.current) setReportModal(true);
+        if (isMountedRef.current && !support.careful()) openReport();
       }, 2600);
     }
   };
@@ -1050,111 +1009,45 @@ export default function VideoCallScreen() {
     setMicEnabled(true);
   };
 
-  const handleSendMessage = async (textToSend) => {
+  const handleSendMessage = async (textToSend, retryId = null) => {
     const text = (textToSend || inputText).trim();
-    if (!text) return;
-    if (!hasTrialOrAccess) {
+    if (!text || loading) return;
+    const care = support.before(text);
+    if (farewellOver && !care) return;
+    if (!hasTrialOrAccess && !care && !support.farewell) {
       setMicStatusMsg(t('trialExhaustedSub'));
       setAccessDirectKey(false);
       setApiKeyModal(true);
       return;
     }
-
-    const priorUserCount = conversation.filter(
-      (m) => m.sender === 'You' || m.sender === user?.username
-    ).length;
-
-    const userMsgId = Date.now();
-    setInputText('');
-    setConversation(prev => [
-      ...prev,
-      {
-        id: userMsgId,
-        sender: user?.username || 'You',
-        content: text
-      }
-    ]);
-
+    // A repeated message replaces the one that got no answer.
+    const past = conversation.filter((m) => m.id !== retryId);
+    const id = Date.now();
+    if (!retryId) setInputText('');
+    setUnanswered(null);
+    setConversation([...past, { id, sender: user?.username || 'You', content: text }]);
     setLoading(true);
     try {
-      const history = conversation.map(c => ({
-        role: c.sender === 'You' || c.sender === user?.username ? 'user' : 'assistant',
-        content: c.content
-      }));
-
-      // Firebase AI Logic / Gemini 2.5 Flash Roleplay Çağrısı
-      const res = await Api.videoCallChat({
-        username: user?.username || 'Learner',
-        message: text,
-        history,
-        tutorName: scenario.role,
-        mode: 'roleplay',
-        scenario: { ...scenario, tasks: sessionTasksRef.current },
-        completedTaskIds: completedTaskIdsRef.current,
-        turnsOnCurrentTask: turnsOnCurrentTaskRef.current,
-        freeTalkLevel: freeTalkLevelRef.current,
-        freeTalkLang: freeTalkLangRef.current,
-        learningLang: targetPracticeLang,
-        nativeLang,
-        apiKey: savedApiKey,
-        isPro
-      });
-
-      if (res?.trialExhausted || res?.quotaExceeded) {
-        setConversation((prev) => prev.filter((m) => m.id !== userMsgId));
+      const res = await AIService.sendMessage({ ...talkContext(past), mode: 'roleplay', message: text, care }).catch(() => ({ error: 'AI_UNAVAILABLE' }));
+      if (!isMountedRef.current) return;
+      const gentle = support.after(res);
+      if (explainRefusal(res)) {
+        setConversation(past);
         setInputText(text);
-        if (res?.trialExhausted) {
-          syncPracticeTrialFromPayload?.(res.practiceTrial || { used: practiceTrialLimit }).catch(() => { });
-          setMicStatusMsg(t('trialExhaustedSub'));
-          setAccessDirectKey(false);
-          setApiKeyModal(true);
-        } else {
-          setMicStatusMsg(res?.detail || t('trialExhaustedSub'));
-        }
         return;
       }
-
-      if (res.reply) {
-        if (showTrialUi && consumePracticeTrial) {
-          consumePracticeTrial(res.practiceTrial).catch(() => { });
-        }
-        receiveAiResponse(res.reply);
-      }
-
-      if (scenario.isFreeTalk) {
-        if (priorUserCount + 1 >= 3 && recordStreakActivity) {
-          recordStreakActivity('free_talk');
-        }
-      } else {
-        applyTaskProgress(res);
-      }
-
-      // 3. Tespit edilen hataları / Quick Tip önerilerini sessizce kullanıcı mesajına & rapora ekle
-      if (Array.isArray(res.userMistakes) && res.userMistakes.length > 0) {
-        setConversation(prev =>
-          prev.map(m =>
-            m.id === userMsgId
-              ? { ...m, mistakes: res.userMistakes }
-              : m
-          )
-        );
-        setAllUserMistakes(prev => [...prev, ...res.userMistakes]);
-        res.userMistakes.forEach((m) => {
-          Storage.recordAiTelemetry(user?.username, {
-            scenarioMistake: { ...m, scenarioTitle: scenario.title },
-          }).catch(() => { });
-        });
-      }
-      Storage.recordAiTelemetry(user?.username, {
-        userSentence: text,
-        source: scenario.title,
-        completedScenarioTitle: scenario.title,
-      }).catch(() => { });
-    } catch (e) {
-      console.warn('Video call error:', e);
+      if (!res?.reply) { setUnanswered({ id, text }); return; }
+      if (res.userMistakes?.length > 0 && !gentle) setConversation((prev) => prev.map((m) => (m.id === id ? { ...m, mistakes: res.userMistakes } : m)));
+      acceptAnswer(res, text, past.filter(isMine).length, gentle);
     } finally {
       setLoading(false);
     }
+  };
+
+  const retryUnanswered = () => {
+    if (!unanswered || loading || isTranscribing) return;
+    if (unanswered.recording) sendRecording(unanswered.recording);
+    else handleSendMessage(unanswered.text, unanswered.id);
   };
 
   // Gerçekçi Oturum Değerlendirme Motoru (src/features/videocall/utils/sessionScoring.js)
@@ -1168,6 +1061,7 @@ export default function VideoCallScreen() {
     });
 
   const archiveCurrentSessionReport = (applyDelta = true, overrideMistakes = null) => {
+    if (support.shown || support.wasGentle) return; // [web] such a conversation is neither scored nor kept in the reports
     const activeMistakes = Array.isArray(overrideMistakes) ? overrideMistakes : allUserMistakes;
     const userTurns = conversation.filter(
       (m) => m.sender === 'You' || m.sender === user?.username
@@ -1234,7 +1128,7 @@ export default function VideoCallScreen() {
     const hasUserTurn = conversation.some(
       (m) => m.sender === 'You' || m.sender === user?.username
     );
-    if (hasUserTurn) {
+    if (hasUserTurn && !isMine(conversation.at(-1))) { // [web] an unanswered message may be the first heavy one
       archiveCurrentSessionReport(false);
     }
   }, [conversation.length, allUserMistakes.length, completedTaskIds.length]);
@@ -1252,8 +1146,13 @@ export default function VideoCallScreen() {
     try { Speech.stop(); } catch (_) { }
     setIsSpeaking(false);
     stopListening();
-    archiveCurrentSessionReport();
     setMicEnabled(false);
+    if (support.shown) { // [web]
+      if (isDesktop) navigate('VideoCall'); else setSelectedScenarioIdx(null);
+      return;
+    }
+    if (support.wasGentle) { setGentleEnd(true); return; } // [web]
+    archiveCurrentSessionReport();
     setReportModal(true);
 
     const userTurns = conversation.filter(
@@ -1284,12 +1183,19 @@ export default function VideoCallScreen() {
     const goalStr = (customGoalInput || 'Have an honest conversation and resolve a disagreement').trim();
 
     setCreatingCustomScenario(true);
+    setBuilderError('');
     try {
       const blueprint = await AIService.buildCustomScenarioBlueprint({
         roleInput: roleStr,
         settingInput: settingStr,
         goalInput: goalStr,
+        learningLang: targetPracticeLang,
+        level: userCefr,
       });
+      if (!blueprint || blueprint.error) {
+        setBuilderError(blueprint?.quotaExceeded ? blueprint.detail : isTr ? 'Senaryo hazırlanamadı. Yazdıkların duruyor.' : 'The scenario could not be prepared. What you wrote is still here.');
+        return;
+      }
 
       const cleanRoleTitle = blueprint?.englishRoleTitle || roleStr.replace(/^act\s+as\s+/i, '').trim() || 'Partner';
       const cleanSetting = blueprint?.englishSetting || settingStr;
@@ -1307,30 +1213,7 @@ export default function VideoCallScreen() {
         createdAt: new Date().toISOString(),
         avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=300&auto=format&fit=crop&q=80',
         initialReply: blueprint?.initialReply,
-        tasks: Array.isArray(blueprint?.tasks) && blueprint.tasks.length > 0
-          ? blueprint.tasks
-          : [
-            {
-              id: 1,
-              description: `Respond naturally to ${cleanRoleTitle} about: ${cleanPlot}`,
-              hints: ["Look, let's talk about what happened calmly.", "Hear me out for a second so I can explain."],
-            },
-            {
-              id: 2,
-              description: 'Explain your perspective and address their reaction',
-              hints: ["I see where you're coming from, but that wasn't my intention.", "Let me tell you what actually happened."],
-            },
-            {
-              id: 3,
-              description: 'Find common ground and propose a solution together',
-              hints: ["How can we work this out so we're both happy?", "Let's get on the same page about this."],
-            },
-            {
-              id: 4,
-              description: 'Wrap up the conversation and agree on the next step',
-              hints: ["I'm really glad we talked this through.", "Let's move forward from here."],
-            },
-          ],
+        tasks: blueprint.tasks,
       };
 
       try {
@@ -1341,6 +1224,10 @@ export default function VideoCallScreen() {
       setCustomRoleInput('');
       setCustomSettingInput('');
       setCustomGoalInput('');
+      if (isDesktop) {
+        navigate('VideoCall', { scenarioId: built.id });
+        return;
+      }
       setCustomScenario(built);
       setCustomBuilderModal(false);
       setSelectedScenarioIdx('custom');
@@ -1355,6 +1242,98 @@ export default function VideoCallScreen() {
       setSavedCustomScenarios(nextList);
     } catch (_) { }
   };
+
+  const windows = (
+    <>
+      <AdInterstitialModal
+        visible={showAdModal}
+        isPro={isPro}
+        onClose={() => setShowAdModal(false)}
+        onUpgradePro={() => {
+          setShowAdModal(false);
+          setReportModal(false);
+          navigate('Pro');
+        }}
+      />
+      <WordLookupModal
+        visible={Boolean(lookupTarget)}
+        word={lookupTarget?.word || ''}
+        contextSentence={lookupTarget?.contextSentence || ''}
+        apiKey={savedApiKey || ''}
+        onClose={() => setLookupTarget(null)}
+      />
+      <GentleEnd visible={gentleEnd} fixes={allUserMistakes} lang={effectiveUiLang} theme={theme} onClose={() => { setGentleEnd(false); if (isDesktop) navigate('VideoCall'); else setSelectedScenarioIdx(null); }} />
+      <PracticeAccessModal
+        visible={apiKeyModal}
+        exhausted={showTrialUi && practiceTrialRemaining === 0}
+        initialShowKey={accessDirectKey}
+        title={t('tabScenarios')}
+        subtitle={t('groqSetupSubScenarios')}
+        theme={theme}
+        t={t}
+        onClose={(completedAction) => {
+          setApiKeyModal(false);
+          if (!completedAction && showTrialUi && practiceTrialRemaining === 0) {
+            Storage.set('@lingua_key_after_exhausted_pending_v1', true).catch(() => { });
+            if (selectedScenarioIdx === null) {
+              showPostExhaustionKeySpotlight();
+            }
+          }
+        }}
+        onUpgradePro={() => navigate('Pro')}
+        onVerified={(validKey) => {
+          setSavedApiKey(validKey);
+          setApiKeyInput(validKey);
+          setKeyTestStatus({
+            type: 'success',
+            text: `${t('groqActiveBadge')} (${validKey.slice(0, 8)}...${validKey.slice(-4)})`,
+          });
+          setMicEnabled(true);
+          Storage.remove('@lingua_key_after_exhausted_pending_v1').catch(() => { });
+        }}
+      />
+    </>
+  );
+
+  if (isDesktop) {
+    const opening = wantedId && wantedId !== 'yeni' && selectedScenarioIdx === null;
+    if (!groqChecked || opening) return <div className="loading"><span className="spinner" /></div>;
+    const openKeys = (direct) => { setAccessDirectKey(direct); setApiKeyModal(true); };
+    const trial = showTrialUi && !support.quiet ? { remaining: practiceTrialRemaining, limit: practiceTrialLimit } : null;
+    let page;
+    if (wantedId === 'yeni') {
+      page = (
+        <ScenarioForm
+          role={customRoleInput} setting={customSettingInput} goal={customGoalInput} onRole={setCustomRoleInput} onSetting={setCustomSettingInput} onGoal={setCustomGoalInput}
+          busy={creatingCustomScenario} error={builderError} onCreate={handleLaunchCustomScenario} isPro={isPro}
+        />
+      );
+    } else if (selectedScenarioIdx === null) {
+      page = <ScenariosPage saved={savedCustomScenarios} onDelete={handleDeleteSavedCustomScenario} trial={trial} hasKey={hasValidGroqKey} isPro={isPro} onKey={openKeys} />;
+    } else {
+      page = (
+        <ScenarioTalk
+          {...{ scenario, isPro, trial }} targetLang={targetPracticeLang} tasks={sessionTasks} doneIds={completedTaskIds} done={allTasksCompleted} continued={continuedAfterDone}
+          messages={conversation.map((m, i) => {
+            const key = `${m.id}_${i}`;
+            return { key, i, raw: m, mine: m.sender === 'You' || m.sender === user?.username, text: String(m.content || '').replace(/^"([\s\S]*)"$/, '$1'), open: openTranslationIds[key], translating: translatingMsgIds[key], translation: m.translation, error: translationErrors[key], mistakes: m.mistakes };
+          })}
+          thinking={loading} transcribing={isTranscribing} speaking={isSpeaking} recording={isRecording} seconds={recordingSeconds} micNote={micStatusMsg}
+          onRecord={handleStartRecording} onRecordCancel={handleCancelRecording} onRecordSend={handleSendAudio}
+          failed={unanswered && { text: aiFailedText(effectiveUiLang), label: retryLabel(effectiveUiLang), onRetry: retryUnanswered }} support={support.shown && supportText(effectiveUiLang)} serious={support.quiet} quiet={quietNote}
+          muted={isMuted} onMute={() => { if (!isMuted) { stopSpeech(); setIsSpeaking(false); } setIsMuted(!isMuted); }}
+          text={inputText} onText={setInputText} onSend={() => { if (!loading) handleSendMessage(); }} onWord={handleWordTap} onTranslate={(m) => handleToggleTranslation(m.raw, m.i)}
+          languages={Object.values(languages || {})} lang={freeTalkLang} level={freeTalkLevel}
+          onLang={(code) => { freeTalkLangRef.current = code; setFreeTalkLang(code); resetScenarioSession(scenario, code); }}
+          onLevel={(level) => { freeTalkLevelRef.current = level; setFreeTalkLevel(level); }}
+          onEnd={handleEndCall} onReport={openReport} reportOpen={reportModal && !showAdModal} onReportClose={() => setReportModal(false)}
+          scores={reportModal ? computeRealisticSessionScores() : {}} mistakes={allUserMistakes}
+          onContinue={handleContinueChatting} onRestart={() => { setReportModal(false); resetScenarioSession(scenario); }} onLeave={() => navigate('VideoCall')}
+        />
+      );
+    }
+    return <>{page}{windows}</>;
+  }
 
   if (!groqChecked) {
     return (
@@ -1378,6 +1357,7 @@ export default function VideoCallScreen() {
       <Header
         title={selectedScenarioIdx !== null ? (scenario.isFreeTalk ? t('freeTalkTitle') : scenario.title) : t('tabScenarios')}
         showBack={selectedScenarioIdx !== null}
+        showProBadge={!support.quiet} // [web]
         gradientColors={theme.header}
         accentColor={theme.accent}
         onBack={() => {
@@ -1830,7 +1810,7 @@ export default function VideoCallScreen() {
                     >
                       <View style={styles.msgHeaderRow}>
                         <Text style={[styles.msgSenderLabel, { color: isMe ? theme.accentStrong : theme.textSecondary }]}>{msg.sender}:</Text>
-                        {!isMe && (
+                        {!isMe && (isPro || !support.quiet) && (
                           <TouchableOpacity
                             style={[
                               styles.translatePillBtn,
@@ -1918,7 +1898,7 @@ export default function VideoCallScreen() {
                 }
               ]}
             >
-              {(allTasksCompleted && !continuedAfterDone) ? (
+              {(allTasksCompleted && !continuedAfterDone && !support.quiet) ? (
                 <View style={{ alignItems: 'center', gap: 10, paddingVertical: 4 }}>
                   <View style={[styles.micStatusBannerIdle, { borderColor: '#10b981', backgroundColor: 'rgba(16, 185, 129, 0.16)', width: '100%', justifyContent: 'center' }]}>
                     <Ionicons name="checkmark-circle" size={18} color="#10b981" />
@@ -1928,7 +1908,7 @@ export default function VideoCallScreen() {
                   </View>
                   <TouchableOpacity
                     style={[styles.finishBtn, { paddingHorizontal: 14, paddingVertical: 11, flexGrow: 0, flexShrink: 0, flexBasis: 'auto' }]}
-                    onPress={() => setReportModal(true)}
+                    onPress={openReport}
                   >
                     <Ionicons name="ribbon-outline" size={16} color="#ffffff" style={{ marginRight: 5 }} />
                     <Text style={[styles.finishBtnText, { fontSize: 12 }]}>{t('viewReportCardBtn')}</Text>
@@ -1936,7 +1916,7 @@ export default function VideoCallScreen() {
                 </View>
               ) : (
                 <>
-                  {showTrialUi && (
+                  {showTrialUi && !support.quiet && (
                     <PracticeTrialBanner
                       variant="pill"
                       remaining={practiceTrialRemaining}
@@ -1949,6 +1929,9 @@ export default function VideoCallScreen() {
                       t={t}
                     />
                   )}
+                  {unanswered && !loading && !isTranscribing && <AiRetry theme={theme} text={aiFailedText(effectiveUiLang)} label={retryLabel(effectiveUiLang)} onPress={retryUnanswered} />}
+                  {support.shown && <SupportNote theme={theme} text={supportText(effectiveUiLang)} link={supportLink(effectiveUiLang)} />}
+                  {quietNote && <QuietNote theme={theme} {...quietNote} />}
                   {/* Tek ve Net Mikrofon Durum Bildirimi */}
                   {isTranscribing ? (
                     <View style={styles.micStatusBannerTranscribing}>
@@ -2622,6 +2605,7 @@ export default function VideoCallScreen() {
               value={customGoalInput}
               onChangeText={setCustomGoalInput}
             />
+            {!!builderError && <AiRetry theme={theme} text={builderError} label={retryLabel(effectiveUiLang)} onPress={handleLaunchCustomScenario} />}
 
             <TouchableOpacity
               style={{
@@ -2712,52 +2696,7 @@ export default function VideoCallScreen() {
           </View>
         </View>
       </Modal>
-      <AdInterstitialModal
-        visible={showAdModal}
-        isPro={isPro}
-        onClose={() => setShowAdModal(false)}
-        onUpgradePro={() => {
-          setShowAdModal(false);
-          setReportModal(false);
-          navigate('Pro');
-        }}
-      />
-      <WordLookupModal
-        visible={Boolean(lookupTarget)}
-        word={lookupTarget?.word || ''}
-        contextSentence={lookupTarget?.contextSentence || ''}
-        apiKey={savedApiKey || ''}
-        onClose={() => setLookupTarget(null)}
-      />
-      <PracticeAccessModal
-        visible={apiKeyModal}
-        exhausted={showTrialUi && practiceTrialRemaining === 0}
-        initialShowKey={accessDirectKey}
-        title={t('tabScenarios')}
-        subtitle={t('groqSetupSubScenarios')}
-        theme={theme}
-        t={t}
-        onClose={(completedAction) => {
-          setApiKeyModal(false);
-          if (!completedAction && showTrialUi && practiceTrialRemaining === 0) {
-            Storage.set('@lingua_key_after_exhausted_pending_v1', true).catch(() => { });
-            if (selectedScenarioIdx === null) {
-              showPostExhaustionKeySpotlight();
-            }
-          }
-        }}
-        onUpgradePro={() => navigate('Pro')}
-        onVerified={(validKey) => {
-          setSavedApiKey(validKey);
-          setApiKeyInput(validKey);
-          setKeyTestStatus({
-            type: 'success',
-            text: `${t('groqActiveBadge')} (${validKey.slice(0, 8)}...${validKey.slice(-4)})`,
-          });
-          setMicEnabled(true);
-          Storage.remove('@lingua_key_after_exhausted_pending_v1').catch(() => { });
-        }}
-      />
+      {windows}
       <SpotlightOverlay
         visible={practiceSpotVisible}
         useModal

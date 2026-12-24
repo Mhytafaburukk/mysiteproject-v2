@@ -21,7 +21,7 @@ export const sentenceCheckFeatures = {
       fallback: { mistakes: [] },
       maxRetries: 1,
       callFn: (attempt, prevErr) =>
-        this._callGroqChatRaw({
+        this._callGroqChatRaw({ feature: 'coach',
           apiKey: userKey,
           jsonMode: true,
           messages: [
@@ -67,7 +67,7 @@ export const sentenceCheckFeatures = {
       fallback: fallbackEval,
       maxRetries: 1,
       callFn: (attempt, prevErr) =>
-        this._callGroqChatRaw({
+        this._callGroqChatRaw({ feature: 'sentence',
           apiKey: userKey,
           jsonMode: true,
           messages: [
@@ -101,7 +101,7 @@ export const sentenceCheckFeatures = {
     const prompt = `Translate this chat message accurately into natural ${outLangName}. Preserve the exact literal meaning without inventing greetings, endearments, or extra words not present in the original. Output ONLY the final ${outLangName} translation with no quotes or explanation:\n\n"${clean}"`;
 
     try {
-      const gRes = await this._callGroqChatRaw({
+      const gRes = await this._callGroqChatRaw({ feature: 'translate',
         messages: [{ role: 'user', content: prompt }],
         jsonMode: false,
         temperature: 0.2,
@@ -166,7 +166,7 @@ export const sentenceCheckFeatures = {
     let transcript = '';
     let detectedLang = '';
     if (proxy.enabled) {
-      const proxyStt = await this._callGroqWhisperViaProxy({
+      const proxyStt = await this._callGroqWhisperViaProxy({ feature: 'translate',
         audioUri,
         mimeType,
         language: '',
@@ -391,7 +391,7 @@ export const sentenceCheckFeatures = {
 
     const proxy = this.getAiProxyConfig();
     if (proxy.enabled && cleanB64) {
-      const proxyStt = await this._callGroqWhisperViaProxy({ audioBase64: cleanB64, mimeType });
+      const proxyStt = await this._callGroqWhisperViaProxy({ feature: 'translate', audioBase64: cleanB64, mimeType });
       if (proxyStt?.ok && proxyStt.text) return { ok: true, transcript: proxyStt.text };
       return { ok: false };
     }
@@ -474,7 +474,7 @@ Sentence: "${clean}"
 If it is grammatically fine and natural, reply ONLY with JSON: {"hasMistake":false}
 If there is a clear grammar/tense/preposition/phrasing mistake, reply ONLY with JSON:
 {"hasMistake":true,"corrected":"corrected sentence","explanation":"brief 1-sentence explanation"}${attempt > 0 ? `\nFix JSON error: ${prevErr}` : ''}`;
-        return this._callGroqChatRaw({
+        return this._callGroqChatRaw({ feature: 'coach',
           messages: [{ role: 'user', content: prompt }],
           jsonMode: true,
           temperature: 0.15,

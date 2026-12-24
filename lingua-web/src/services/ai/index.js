@@ -1,18 +1,8 @@
 // src/services/ai/index.js - Backward-Compatible Composed AI Service Facade
-import {
-  CASUAL_CHAT_SYSTEM_PROMPT,
-  PROMPT_VERSION as CASUAL_PROMPT_VERSION,
-} from './prompts/casualChat.v1.js';
-import {
-  PROMPT_VERSION as ROLEPLAY_PROMPT_VERSION,
-  buildRemainingTasksText,
-  buildRoleplaySystemPrompt,
-  sanitizeSirRepetition,
-} from './prompts/roleplay.v1.js';
+import { PROMPT_VERSION as CONVERSATION_PROMPT_VERSION } from './prompts/conversation.v2.js';
 import { PROMPT_VERSION as WORD_TOOLS_PROMPT_VERSION } from './prompts/wordTools.v1.js';
 import { PROMPT_VERSION as PLACEMENT_PROMPT_VERSION } from './prompts/placement.v1.js';
 import {
-  callGeminiViaProxy,
   callGroqWhisperViaProxy,
   fetchPracticeTrialStatusViaProxy,
   getAiProxyConfig,
@@ -34,17 +24,12 @@ import AICache from './cache.js';
 import { executeValidatedJson } from './schemas.js';
 
 export {
-  CASUAL_CHAT_SYSTEM_PROMPT,
-  sanitizeSirRepetition,
-  buildRemainingTasksText,
-  buildRoleplaySystemPrompt,
   AICache,
   executeValidatedJson,
 };
 
 export const AI_PROMPT_VERSIONS = Object.freeze({
-  casualChat: CASUAL_PROMPT_VERSION,
-  roleplay: ROLEPLAY_PROMPT_VERSION,
+  conversation: CONVERSATION_PROMPT_VERSION,
   wordTools: WORD_TOOLS_PROMPT_VERSION,
   placement: PLACEMENT_PROMPT_VERSION,
 });
@@ -54,7 +39,6 @@ export const AIService = {
   getAiProxyConfig,
   getAiProxyHeaders,
   _callGroqWhisperViaProxy: callGroqWhisperViaProxy,
-  _callGeminiViaProxy: callGeminiViaProxy,
   fetchPracticeTrialStatus: fetchPracticeTrialStatusViaProxy,
   getGroqApiKeys,
   getGroqApiKey,

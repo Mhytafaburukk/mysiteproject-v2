@@ -12,7 +12,7 @@ export default async function run(t) {
   await until(has('Sohbetler'), 'dashboard', 15000);
   await js(`location.hash = '#/WordList'`);
   await sleep(2500);
-  ok(await js(`location.hash === '#/WordList'`), 'a screen opened right after login stays open');
+  ok(await js(`location.pathname === '/app/kelimeler'`), 'a screen opened right after login stays open');
 
   const practise = async (name) => {
     await open('#/VideoCall');
@@ -27,6 +27,7 @@ export default async function run(t) {
     await shot(`ai-${name}-call`);
     // The microphone and stop buttons only hold an icon, so they are found by size.
     const mic = `[...document.querySelectorAll('div[tabindex="0"]')].filter((e) => Math.round(e.getBoundingClientRect().width) >= 60 && Math.round(e.getBoundingClientRect().width) <= 80 && getComputedStyle(e).borderRadius !== '0px' && e.getBoundingClientRect().top > 550 && !e.textContent.trim().match(/[a-zçğıöşü]/i)).at(-1)`;
+    await until(`!document.body.innerText.includes('Yapay zeka konuşuyor')`, 'greeting spoken', 20000);
     await clickAt(mic, 'start speaking');
     await sleep(2500);
     await shot(`ai-${name}-recording`);
@@ -52,7 +53,7 @@ export default async function run(t) {
   await click('Key / Pro');
   await sleep(700);
   await shot('ai-access');
-  ok(await js(has('Pro web’de yakında')), 'choice dialog says Pro is coming, own key still offered');
+  ok(await js(`${has('Pro’ya bak')} && ${has('Key Bağla')}`), 'choice dialog offers Pro and an own key');
   await click('Key Bağla');
   await type('input[placeholder^="gsk_"]', 'gsk_personalkey1234567890');
   await click('Kaydet ve Devam Et');

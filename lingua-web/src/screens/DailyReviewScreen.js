@@ -13,6 +13,8 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { useNav } from '../context/NavigationContext';
+import { useIsDesktop } from '../hooks/useWebLayout';
+import ReviewPage from '../web/pages/ReviewPage';
 import Header from '../components/Header';
 import FsrsService from '../services/fsrsService';
 import { speakWord } from '../services/speech';
@@ -28,6 +30,7 @@ export default function DailyReviewScreen() {
   const { getPageTheme } = useTheme();
   const theme = getPageTheme('WordList');
   const { navigate, goBack } = useNav();
+  const isDesktop = useIsDesktop();
 
   const [loading, setLoading] = useState(true);
   const [dueCards, setDueCards] = useState([]);
@@ -80,6 +83,15 @@ export default function DailyReviewScreen() {
   const sourceMeta = currentCard
     ? SOURCE_LABELS[currentCard.source] || SOURCE_LABELS.neon
     : SOURCE_LABELS.neon;
+
+  if (isDesktop) {
+    return (
+      <ReviewPage
+        loading={loading} card={currentCard} left={dueCards.length} total={totalCards} reviewed={reviewedCount}
+        open={showAnswer} onOpen={() => setShowAnswer(true)} intervals={intervals} busy={busy} onRate={handleRate}
+      />
+    );
+  }
 
   return (
     <LinearGradient colors={theme.bg} style={styles.container}>

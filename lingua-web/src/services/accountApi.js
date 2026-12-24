@@ -7,7 +7,7 @@ const SERVER = String(process.env.EXPO_PUBLIC_AI_PROXY_URL || 'https://linguaweb
 const TIMEOUT_MS = 70000; // the server may have to wake up first
 
 /** Resolves to { success, message, code, ...answer }; never throws. */
-async function call(path, body, { session = false, method = 'POST' } = {}) {
+export async function serverCall(path, body, { session = false, method = 'POST' } = {}) {
   try {
     const headers = { 'Content-Type': 'application/json' };
     if (session) {
@@ -15,7 +15,7 @@ async function call(path, body, { session = false, method = 'POST' } = {}) {
       if (!auth.currentUser) return { success: false, code: 'NO_SESSION', message: 'Oturumunuz kapanmış. Lütfen tekrar giriş yapın.' };
       headers.Authorization = `Bearer ${await auth.currentUser.getIdToken()}`;
     }
-    const res = await fetch(`${SERVER}/api${path}`, { method, headers, body: JSON.stringify(body || {}), signal: AbortSignal.timeout(TIMEOUT_MS) });
+    const res = await fetch(`${SERVER}/api${path}`, { method, headers, ...(method === 'GET' ? {} : { body: JSON.stringify(body || {}) }), signal: AbortSignal.timeout(TIMEOUT_MS) });
     const data = await res.json().catch(() => ({}));
     if (res.ok && data.ok) return { ...data, success: true };
     return { ...data, success: false, code: data.code || `HTTP_${res.status}`, message: data.error || `Sunucu yanıt vermedi. Lütfen tekrar deneyin. (Hata kodu: HTTP_${res.status})` };
@@ -24,19 +24,19 @@ async function call(path, body, { session = false, method = 'POST' } = {}) {
   }
 }
 
-export const startSignup = (email, lang) => call('/signup/start', { email, lang });
-export const verifySignup = ({ challengeId, code, token }) => call('/signup/verify', { challengeId, code, token });
-export const completeSignup = (details) => call('/signup/complete', details);
+export const startSignup = (email, lang) => serverCall('/signup/start', { email, lang });
+export const verifySignup = ({ challengeId, code, token }) => serverCall('/signup/verify', { challengeId, code, token });
+export const completeSignup = (details) => serverCall('/signup/complete', details);
 
-export const loginEmail = (username, password) => call('/auth/login-email', { username, password });
+export const loginEmail = (username, password) => serverCall('/auth/login-email', { username, password });
 
-export const sendVerification = (targetEmail, lang) => call('/auth/send-verification', { targetEmail, lang }, { session: true });
-export const verifyAccountLink = ({ challengeId, token }) => call('/auth/verify-link', { challengeId, token });
-export const deleteMyAccount = () => call('/account', {}, { session: true, method: 'DELETE' });
+export const sendVerification = (targetEmail, lang) => serverCall('/auth/send-verification', { targetEmail, lang }, { session: true });
+export const verifyAccountLink = ({ challengeId, token }) => serverCall('/auth/verify-link', { challengeId, token });
+export const deleteMyAccount = () => serverCall('/account', {}, { session: true, method: 'DELETE' });
 
 /** With a code: checks it. Without: asks whether the link has been used. */
 export async function verifyAccountCode(code = '') {
-  const res = await call('/auth/verify-email-code', { code }, { session: true });
+  const res = await serverCall('/auth/verify-email-code', { code }, { session: true });
   const { sessionToken, ...answer } = res;
   const verified = Boolean(res.success && res.verified);
   if (verified) {
